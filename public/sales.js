@@ -78,6 +78,76 @@
         return `${datePrefix}${String(nextCount).padStart(3, '0')}`;
     }
 
+    function findSameDayDuplicateReceipt(candidate, receipts, today = new Date()) {
+        if (!Array.isArray(receipts)) return null;
+        const dayKey = value => {
+            const date = value instanceof Date ? value : new Date(value);
+            if (!Number.isFinite(date.getTime())) return '';
+            return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+        };
+        const currentDay = dayKey(today);
+        const itemSignature = items => {
+            if (!Array.isArray(items) || !items.length) return '';
+            const quantities = new Map();
+            for (const item of items) {
+                const identity = String(item?.barcode || item?.name || '').trim().toLowerCase();
+                const quantity = Number(item?.qty ?? item?.quantity);
+                const price = Number(item?.price ?? item?.unitPrice);
+                if (!identity || !Number.isFinite(quantity) || !Number.isFinite(price)) return '';
+                const key = `${identity}\u0000${Math.round(price * 100)}`;
+                quantities.set(key, (quantities.get(key) || 0) + quantity);
+            }
+            return JSON.stringify([...quantities.entries()].sort(([left], [right]) => left.localeCompare(right)));
+        };
+        const customer = String(candidate.client || candidate.customer || '').trim().toLowerCase();
+        const signature = itemSignature(candidate.items);
+        const total = Math.round(Number(candidate.total) * 100);
+        if (!currentDay || !customer || !signature || !Number.isFinite(total)) return null;
+
+        return receipts.find(receipt =>
+            receipt && typeof receipt === 'object'
+            && String(receipt.client || receipt.customer || '').trim().toLowerCase() === customer
+            && dayKey(receipt.createdAt || receipt.timestamp) === currentDay
+            && Math.round(Number(receipt.total) * 100) === total
+            && itemSignature(receipt.cartSnapshot || receipt.items || receipt.cart) === signature
+        ) || null;
+    }
+
+    function buildDuplicateReceiptConfirmationMessage(customerName, receipt) {
+        const items = receipt.cartSnapshot || receipt.items || receipt.cart;
+        const itemLines = items.map(item => {
+            const quantity = Number(item.qty ?? item.quantity);
+            const price = Number(item.price ?? item.unitPrice);
+            const name = String(item.name || item.barcode || 'Item').replace(/[\r\n]+/g, ' ');
+            return `- ${name}: Qty ${quantity}, each R ${price.toFixed(2)}, total R ${(quantity * price).toFixed(2)}`;
+        });
+        const name = String(customerName).trim().replace(/[\r\n]+/g, ' ');
+        return [
+            `Today you already added these items for ${name}:`,
+            ...itemLines,
+            `Total price: R ${Number(receipt.total).toFixed(2)}`,
+            '',
+            'Do you want to add them again?'
+        ].join('\n');
+    }
+
+    function buildNewReceiptConfirmationMessage(customerName, items, total) {
+        const itemLines = items.map(item => {
+            const quantity = Number(item.qty ?? item.quantity);
+            const price = Number(item.price ?? item.unitPrice);
+            const name = String(item.name || item.barcode || 'Item').replace(/[\r\n]+/g, ' ');
+            return `- ${name}: Qty ${quantity}, each R ${price.toFixed(2)}, total R ${(quantity * price).toFixed(2)}`;
+        });
+        const name = String(customerName).trim().replace(/[\r\n]+/g, ' ');
+        return [
+            `New receipt preview for ${name}:`,
+            ...itemLines,
+            `Total price: R ${Number(total).toFixed(2)}`,
+            '',
+            `Add these items to ${name}'s transaction history?`
+        ].join('\n');
+    }
+
     function buildReceiptSharePayload(receipt) {
         return {
             v: 1,
@@ -116,11 +186,13 @@
     let detector = null;
     let cameraPendingProduct = null;
     let cameraPendingDefaultQty = 1;
+    let cameraIgnoredCode = '';
     let currentReceipt = null;
+    const pendingBarcodeLookups = new Set();
 
     const elements = Object.fromEntries([
         'posStore', 'posCustomer', 'customerBalance', 'customerForm', 'newCustomerName', 'newCustomerIdType', 'newCustomerIdNumber', 'newCustomerIdStatus', 'newCustomerPhone', 'newCustomerEmail',
-        'showCustomerForm', 'saveCustomer', 'posBarcodeInput', 'addBarcode', 'toggleCamera', 'stopCamera', 'cameraPanel',
+        'showCustomerForm', 'saveCustomer', 'posBarcodeInput', 'addBarcode', 'toggleCamera', 'cameraPanel',
         'cameraPreview', 'scanStatus', 'productSearch', 'productCount', 'productGrid', 'cartCount', 'cartLines', 'emptyCart',
         'clearCart', 'recentPanel', 'showRecentSales', 'sheetBackdrop',
         'totalValue', 'cashPaid', 'onlinePaid', 'balanceLabel', 'balanceValue', 'completeSale', 'printReceipt', 'checkoutStatus',
@@ -142,7 +214,8 @@
             name: String(item.name || '').trim(),
             category: String(item.category || 'Stock'),
             price: priceFor(item.name, item.sellPrice),
-            stockQty: Number.isFinite(Number(item.qty)) ? Number(item.qty) : null
+            stockQty: Number.isFinite(Number(item.qty)) ? Number(item.qty) : null,
+            requiresSetup: Boolean(item.importedFrom && (Number(item.sellPrice) <= 0 || Number(item.qty) <= 0))
         })).filter(item => item.name);
 
         boxMappings.forEach(mapping => {
@@ -219,9 +292,9 @@
         const filtered = products.filter(product => !query || `${product.name} ${product.category} ${product.barcode} ${product.caseBarcode}`.toLowerCase().includes(query));
         elements.productCount.textContent = `${filtered.length} item${filtered.length === 1 ? '' : 's'}`;
         elements.productGrid.innerHTML = filtered.length ? filtered.map(product => `
-            <button class="product-card" type="button" data-product-id="${escapeHtml(product.id)}" aria-label="Add ${escapeHtml(product.name)} to cart">
+            <button class="product-card" type="button" data-product-id="${escapeHtml(product.id)}" aria-label="${product.requiresSetup ? `Set up ${escapeHtml(product.name)} before sale` : `Add ${escapeHtml(product.name)} to cart`}"${product.requiresSetup ? ' disabled title="Set price and stock in Stock Control before selling"' : ''}>
                 <span class="product-name">${escapeHtml(product.name)}</span>
-                <span class="product-meta"><span>${escapeHtml(product.category)}${product.stockQty === null ? '' : ` · ${product.stockQty} in stock`}</span><strong class="product-price">${money(product.price)}</strong></span>
+                <span class="product-meta"><span>${escapeHtml(product.category)}${product.stockQty === null ? '' : ` · ${product.stockQty} in stock`}</span><strong class="product-price">${product.requiresSetup ? 'Setup required' : money(product.price)}</strong></span>
             </button>`).join('') : '<div class="catalog-empty">No products found. Add a product in stock control or save a box barcode.</div>';
     }
 
@@ -284,7 +357,96 @@
         setScanMessage(`Added ${quantity} x ${product.name}.`, 'success');
     }
 
-    function scanBarcode(value, fromCamera = false) {
+    function isInternationalBarcode(code) {
+        return /^(?:\d{8}|\d{12,14})$/.test(code);
+    }
+
+    function normalizeOpenFoodFactsProduct(product) {
+        const baseName = String(product?.product_name_en || product?.product_name || '').trim();
+        if (!baseName) return null;
+
+        const brand = String(product.brands || '').split(',')[0].trim();
+        const quantity = String(product.quantity || '').trim();
+        let name = brand && !baseName.toLowerCase().includes(brand.toLowerCase())
+            ? `${brand} ${baseName}`
+            : baseName;
+        if (quantity && !name.toLowerCase().includes(quantity.toLowerCase())) name += ` (${quantity})`;
+        return { name, category: 'Imported barcode product' };
+    }
+
+    async function importInternationalProduct(code) {
+        if (!isInternationalBarcode(code)) {
+            setScanMessage('This barcode is not a supported international EAN/UPC number. Add it to stock manually.', 'error');
+            return;
+        }
+        if (pendingBarcodeLookups.has(code)) return;
+
+        pendingBarcodeLookups.add(code);
+        setScanMessage('Looking up this barcode in Open Food Facts…');
+        let timeout;
+        try {
+            const controller = new AbortController();
+            timeout = setTimeout(() => controller.abort(), 10000);
+            const response = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=product_name,product_name_en,brands,quantity`, {
+                headers: { Accept: 'application/json' },
+                signal: controller.signal
+            });
+            if (!response.ok) throw new Error(`Open Food Facts returned HTTP ${response.status}.`);
+            const result = await response.json();
+            if (result.status !== 1 || !result.product) {
+                setScanMessage('No product was found for this barcode. Add it to stock manually.', 'error');
+                return;
+            }
+
+            const importedProduct = normalizeOpenFoodFactsProduct(result.product);
+            if (!importedProduct) {
+                setScanMessage('The barcode was found, but its product name is missing. Add it to stock manually.', 'error');
+                return;
+            }
+
+            const latestItems = readArray('p3_stock_items');
+            const existing = latestItems.find(item =>
+                [item.barcode, item.caseBarcode].some(barcode => String(barcode || '').trim() === code)
+            );
+            if (existing) {
+                stockItems = latestItems;
+                renderProducts();
+                setScanMessage(`${existing.name} is already in stock.`, 'success');
+                return;
+            }
+
+            const highestNumericId = latestItems.reduce((highest, item) => Math.max(highest, Number(item.id) || 0), 0);
+            latestItems.push({
+                id: Math.max(Date.now(), highestNumericId + 1),
+                barcode: code,
+                caseBarcode: '',
+                unitsPerBox: 1,
+                name: importedProduct.name,
+                category: importedProduct.category,
+                supplier: 'Open Food Facts',
+                costPrice: 0,
+                sellPrice: 0,
+                qty: 0,
+                lowStockThreshold: 0,
+                importedFrom: 'openfoodfacts',
+                updatedAt: new Date().toISOString()
+            });
+            localStorage.setItem('p3_stock_items', JSON.stringify(latestItems));
+            stockItems = latestItems;
+            renderProducts();
+            setScanMessage(`${importedProduct.name} was added to stock. Set its selling price and quantity in Stock Control before selling.`, 'success');
+        } catch (error) {
+            console.error('Could not look up the international barcode.', error);
+            setScanMessage(error.name === 'AbortError'
+                ? 'The product lookup timed out. Check your connection and try again.'
+                : 'Could not reach Open Food Facts. Check your connection and try again.', 'error');
+        } finally {
+            if (timeout) clearTimeout(timeout);
+            pendingBarcodeLookups.delete(code);
+        }
+    }
+
+    async function scanBarcode(value, fromCamera = false) {
         const code = String(value || '').trim().toLowerCase();
         if (!code) {
             setScanMessage('Scan or enter a barcode first.', 'error');
@@ -294,8 +456,14 @@
         const product = products.find(item => item.barcode && item.barcode.toLowerCase() === code)
             || products.find(item => item.caseBarcode && item.caseBarcode.toLowerCase() === code);
         if (!product) {
-            setScanMessage('Barcode not found. Add it to a stock item or save its box barcode first.', 'error');
-            elements.posBarcodeInput.select();
+            if (fromCamera) cameraIgnoredCode = code;
+            await importInternationalProduct(code);
+            if (!fromCamera) elements.posBarcodeInput.select();
+            return;
+        }
+        if (product.requiresSetup) {
+            if (fromCamera) cameraIgnoredCode = code;
+            setScanMessage(`${product.name} is in stock but not ready to sell. Set its price and quantity in Stock Control.`, 'error');
             return;
         }
         playScanSound();
@@ -492,11 +660,26 @@
         }
 
         const totals = getTotals();
+        const items = cart.map(item => ({ ...item }));
+        const existingSnapshots = readArray('p3_pos_snapshots');
+        const duplicateReceipt = findSameDayDuplicateReceipt({
+            client: customer.name,
+            total: totals.total,
+            items
+        }, existingSnapshots);
+        if (duplicateReceipt) {
+            if (!window.confirm(buildDuplicateReceiptConfirmationMessage(customer.name, duplicateReceipt))) {
+                setCheckoutMessage('Sale not saved.');
+                return;
+            }
+        } else if (!window.confirm(buildNewReceiptConfirmationMessage(customer.name, items, totals.total))) {
+            setCheckoutMessage('Sale not saved.');
+            return;
+        }
         const id = Date.now();
         const timestamp = new Date().toLocaleString();
         const createdAt = new Date().toISOString();
         const store = elements.posStore.value || 'My Store';
-        const items = cart.map(item => ({ ...item }));
         let receiptRef;
         try {
             receiptRef = nextDailyReceiptReference();
@@ -679,14 +862,21 @@
             return;
         }
         prepareScanSound();
+        elements.toggleCamera.disabled = true;
         try {
             cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
             elements.cameraPreview.srcObject = cameraStream;
             elements.cameraPanel.classList.remove('hidden');
             detector = new BarcodeDetector({ formats: ['code_128', 'ean_13', 'qr_code', 'upc_a', 'code_39'] });
+            elements.toggleCamera.disabled = false;
+            elements.toggleCamera.innerHTML = '<i class="fas fa-stop" aria-hidden="true"></i>';
+            elements.toggleCamera.setAttribute('aria-label', 'Stop camera scanner');
+            elements.toggleCamera.setAttribute('title', 'Stop camera scanner');
+            elements.toggleCamera.setAttribute('aria-pressed', 'true');
             setScanMessage('Camera ready. Hold a barcode in view.');
             startDetectLoop();
         } catch (error) {
+            stopCamera();
             setScanMessage('Camera access was blocked. Use a USB or Bluetooth barcode scanner.', 'error');
         }
     }
@@ -698,10 +888,15 @@
             try {
                 const matches = await detector.detect(elements.cameraPreview);
                 if (matches.length && cameraStream === stream) {
-                    elements.posBarcodeInput.value = matches[0].rawValue;
-                    scanBarcode(matches[0].rawValue, true);
-                    if (cameraPendingProduct) return;
+                    const code = String(matches[0].rawValue || '').trim().toLowerCase();
+                    if (code !== cameraIgnoredCode) {
+                        elements.posBarcodeInput.value = matches[0].rawValue;
+                        await scanBarcode(matches[0].rawValue, true);
+                        if (cameraPendingProduct) return;
+                    }
                     await new Promise(resolve => setTimeout(resolve, 1200));
+                } else {
+                    cameraIgnoredCode = '';
                 }
             } catch (error) {
                 console.warn('Camera barcode scan failed:', error);
@@ -715,9 +910,15 @@
         if (cameraStream) cameraStream.getTracks().forEach(track => track.stop());
         cameraStream = null;
         cameraPendingProduct = null;
+        cameraIgnoredCode = '';
         elements.cameraQtyPanel.classList.add('hidden');
         elements.cameraPreview.srcObject = null;
         elements.cameraPanel.classList.add('hidden');
+        elements.toggleCamera.disabled = false;
+        elements.toggleCamera.innerHTML = '<i class="fas fa-camera" aria-hidden="true"></i>';
+        elements.toggleCamera.setAttribute('aria-label', 'Start camera scanner');
+        elements.toggleCamera.setAttribute('title', 'Start camera scanner');
+        elements.toggleCamera.setAttribute('aria-pressed', 'false');
     }
 
     function init() {
@@ -734,8 +935,14 @@
             }
         });
         elements.addBarcode.addEventListener('click', () => scanBarcode(elements.posBarcodeInput.value));
-        elements.toggleCamera.addEventListener('click', startCamera);
-        elements.stopCamera.addEventListener('click', stopCamera);
+        elements.toggleCamera.addEventListener('click', () => {
+            if (cameraStream) {
+                stopCamera();
+                setScanMessage('Camera stopped.');
+            } else {
+                startCamera();
+            }
+        });
         elements.cameraQtyConfirm.addEventListener('click', confirmCameraQuantity);
         elements.cameraQtySkip.addEventListener('click', resumeCameraScan);
         elements.cameraQtyInput.addEventListener('keydown', event => {

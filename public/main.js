@@ -19,6 +19,76 @@ function msg(message, type = 'info') {
 window.msg = msg;
 window.alert = msg;
 
+function findSameDayDuplicateReceipt(candidate, receipts, today = new Date()) {
+    if (!Array.isArray(receipts)) return null;
+    const dayKey = value => {
+        const date = value instanceof Date ? value : new Date(value);
+        if (!Number.isFinite(date.getTime())) return '';
+        return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+    };
+    const currentDay = dayKey(today);
+    const itemSignature = items => {
+        if (!Array.isArray(items) || !items.length) return '';
+        const quantities = new Map();
+        for (const item of items) {
+            const identity = String(item?.barcode || item?.name || '').trim().toLowerCase();
+            const quantity = Number(item?.qty ?? item?.quantity);
+            const price = Number(item?.price ?? item?.unitPrice);
+            if (!identity || !Number.isFinite(quantity) || !Number.isFinite(price)) return '';
+            const key = `${identity}\u0000${Math.round(price * 100)}`;
+            quantities.set(key, (quantities.get(key) || 0) + quantity);
+        }
+        return JSON.stringify([...quantities.entries()].sort(([left], [right]) => left.localeCompare(right)));
+    };
+    const customer = String(candidate.client || candidate.customer || '').trim().toLowerCase();
+    const signature = itemSignature(candidate.items);
+    const total = Math.round(Number(candidate.total) * 100);
+    if (!currentDay || !customer || !signature || !Number.isFinite(total)) return null;
+
+    return receipts.find(receipt =>
+        receipt && typeof receipt === 'object'
+        && String(receipt.client || receipt.customer || '').trim().toLowerCase() === customer
+        && dayKey(receipt.createdAt || receipt.timestamp) === currentDay
+        && Math.round(Number(receipt.total) * 100) === total
+        && itemSignature(receipt.cartSnapshot || receipt.items || receipt.cart) === signature
+    ) || null;
+}
+
+function buildDuplicateReceiptConfirmationMessage(customerName, receipt) {
+    const items = receipt.cartSnapshot || receipt.items || receipt.cart;
+    const itemLines = items.map(item => {
+        const quantity = Number(item.qty ?? item.quantity);
+        const price = Number(item.price ?? item.unitPrice);
+        const name = String(item.name || item.barcode || 'Item').replace(/[\r\n]+/g, ' ');
+        return `- ${name}: Qty ${quantity}, each R ${price.toFixed(2)}, total R ${(quantity * price).toFixed(2)}`;
+    });
+    const name = String(customerName).trim().replace(/[\r\n]+/g, ' ');
+    return [
+        `Today you already added these items for ${name}:`,
+        ...itemLines,
+        `Total price: R ${Number(receipt.total).toFixed(2)}`,
+        '',
+        'Do you want to add them again?'
+    ].join('\n');
+}
+
+function buildNewReceiptConfirmationMessage(customerName, items, total) {
+    const itemLines = items.map(item => {
+        const quantity = Number(item.qty ?? item.quantity);
+        const price = Number(item.price ?? item.unitPrice);
+        const name = String(item.name || item.barcode || 'Item').replace(/[\r\n]+/g, ' ');
+        return `- ${name}: Qty ${quantity}, each R ${price.toFixed(2)}, total R ${(quantity * price).toFixed(2)}`;
+    });
+    const name = String(customerName).trim().replace(/[\r\n]+/g, ' ');
+    return [
+        `New receipt preview for ${name}:`,
+        ...itemLines,
+        `Total price: R ${Number(total).toFixed(2)}`,
+        '',
+        `Add these items to ${name}'s transaction history?`
+    ].join('\n');
+}
+
 function nextDailyReceiptReference(date = new Date()) {
     const day = String(date.getDate()).padStart(2, '0');
     const month = String(date.getMonth() + 1).padStart(2, '0');
@@ -59,7 +129,13 @@ class AuthManager {
         this.settings = this.getDefaultSettings();
     }
     getStoredProfile() { return JSON.parse(localStorage.getItem('p3_user_profile') || 'null'); }
-    getDefaultSettings() { return { theme: 'system', accent: 'orange', density: 'comfortable', defaultTax: '0.00', storageMode: 'cloud' }; }
+    getDefaultSettings() {
+        return {
+            theme: 'system', accent: 'orange', density: 'comfortable',
+            defaultTax: '0.00', defaultDiscount: '0.00',
+            enableTax: true, enableDiscount: true, storageMode: 'cloud'
+        };
+    }
     getStoredSettings() {
         const defaults = this.getDefaultSettings();
         try {
@@ -69,11 +145,15 @@ class AuthManager {
             const accents = ['orange', 'blue', 'green', 'violet'];
             const densities = ['comfortable', 'compact'];
             const tax = Number(saved.defaultTax);
+            const discount = Number(saved.defaultDiscount);
             return {
                 theme: themes.includes(saved.theme) ? saved.theme : defaults.theme,
                 accent: accents.includes(saved.accent) ? saved.accent : defaults.accent,
                 density: densities.includes(saved.density) ? saved.density : defaults.density,
                 defaultTax: Number.isFinite(tax) && tax >= 0 && tax <= 100 ? tax.toFixed(2) : defaults.defaultTax,
+                defaultDiscount: Number.isFinite(discount) && discount >= 0 && discount <= 100 ? discount.toFixed(2) : defaults.defaultDiscount,
+                enableTax: typeof saved.enableTax === 'boolean' ? saved.enableTax : defaults.enableTax,
+                enableDiscount: typeof saved.enableDiscount === 'boolean' ? saved.enableDiscount : defaults.enableDiscount,
                 storageMode: ['local', 'cloud'].includes(saved.storageMode) ? saved.storageMode : defaults.storageMode
             };
         } catch (error) {
@@ -86,7 +166,7 @@ class AuthManager {
         this.applySettings(true);
         this.renderSettings();
     }
-    applySettings(setDefaultTax) {
+    applySettings(setDefaults) {
         const colors = { orange: '#f97316', blue: '#2563eb', green: '#059669', violet: '#7c3aed' };
         const wantsDark = this.settings.theme === 'dark'
             || (this.settings.theme === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
@@ -94,37 +174,67 @@ class AuthManager {
         document.documentElement.style.setProperty('--primary', colors[this.settings.accent] || colors.orange);
         document.body.classList.toggle('compact-mode', this.settings.density === 'compact');
         const taxInput = document.getElementById('tax');
-        if (setDefaultTax && taxInput && (taxInput.value === '0.00' || taxInput.value === '')) {
+        const discountInput = document.getElementById('discount');
+        if (setDefaults && taxInput && (taxInput.value === '0.00' || taxInput.value === '')) {
             taxInput.value = this.settings.defaultTax;
         }
+        if (setDefaults && discountInput && (discountInput.value === '0.00' || discountInput.value === '')) {
+            discountInput.value = this.settings.defaultDiscount;
+        }
+        this.updateReceiptAdjustmentControls();
+        if (typeof cartManager !== 'undefined') cartManager.updateUI();
+    }
+    updateReceiptAdjustmentControls() {
+        const taxControl = document.getElementById('taxControl');
+        const discountControl = document.getElementById('discountControl');
+        const taxValue = document.getElementById('taxEditValue');
+        const discountValue = document.getElementById('discountEditValue');
+        const tax = Number(document.getElementById('tax')?.value || 0);
+        const discount = Number(document.getElementById('discount')?.value || 0);
+        taxControl?.classList.toggle('hidden', !this.settings.enableTax);
+        discountControl?.classList.toggle('hidden', !this.settings.enableDiscount);
+        if (taxValue) taxValue.textContent = `${tax.toFixed(2)}%`;
+        if (discountValue) discountValue.textContent = `${discount.toFixed(2)}%`;
     }
     renderSettings() {
         const theme = document.getElementById('settingTheme');
         const accent = document.getElementById('settingAccent');
         const density = document.getElementById('settingDensity');
         const tax = document.getElementById('settingDefaultTax');
+        const discount = document.getElementById('settingDefaultDiscount');
+        const enableTax = document.getElementById('settingEnableTax');
+        const enableDiscount = document.getElementById('settingEnableDiscount');
         const storageMode = document.getElementById('settingStorageMode');
         if (theme) theme.value = this.settings.theme;
         if (accent) accent.value = this.settings.accent;
         if (density) density.value = this.settings.density;
         if (tax) tax.value = this.settings.defaultTax;
+        if (discount) discount.value = this.settings.defaultDiscount;
+        if (enableTax) enableTax.checked = this.settings.enableTax;
+        if (enableDiscount) enableDiscount.checked = this.settings.enableDiscount;
         if (storageMode) storageMode.value = this.settings.storageMode;
     }
     async saveSettings() {
         const status = document.getElementById('settingsSaveStatus');
         const tax = Number(document.getElementById('settingDefaultTax')?.value);
-        if (!Number.isFinite(tax) || tax < 0 || tax > 100) {
+        const discount = Number(document.getElementById('settingDefaultDiscount')?.value);
+        if (!Number.isFinite(tax) || tax < 0 || tax > 100 || !Number.isFinite(discount) || discount < 0 || discount > 100) {
             if (status) {
-                status.textContent = 'Enter a default tax between 0 and 100%.';
+                status.textContent = 'Enter default tax and discount values between 0 and 100%.';
                 status.classList.add('account-status-error');
             }
             return;
         }
+        const enableTax = document.getElementById('settingEnableTax')?.checked;
+        const enableDiscount = document.getElementById('settingEnableDiscount')?.checked;
         const nextSettings = {
             theme: ['system', 'light', 'dark'].includes(document.getElementById('settingTheme')?.value) ? document.getElementById('settingTheme').value : 'system',
             accent: ['orange', 'blue', 'green', 'violet'].includes(document.getElementById('settingAccent')?.value) ? document.getElementById('settingAccent').value : 'orange',
             density: ['comfortable', 'compact'].includes(document.getElementById('settingDensity')?.value) ? document.getElementById('settingDensity').value : 'comfortable',
             defaultTax: tax.toFixed(2),
+            defaultDiscount: discount.toFixed(2),
+            enableTax: typeof enableTax === 'boolean' ? enableTax : this.settings.enableTax,
+            enableDiscount: typeof enableDiscount === 'boolean' ? enableDiscount : this.settings.enableDiscount,
             storageMode: ['local', 'cloud'].includes(document.getElementById('settingStorageMode')?.value) ? document.getElementById('settingStorageMode').value : 'cloud'
         };
         const previousSettings = this.settings;
@@ -511,6 +621,7 @@ class AuthManager {
             codeInput.required = true;
             nameInput.readOnly = true;
             emailInput.readOnly = true;
+            this.startManualProfileResendCooldown(email.toLowerCase());
             if (submitButton) submitButton.textContent = 'Verify email and save profile';
             if (status) status.textContent = 'Verification code sent. Enter the code from your email to save your profile.';
         } catch (error) {
@@ -582,7 +693,75 @@ class AuthManager {
             }
         }
     }
+    startManualProfileResendCooldown(email) {
+        const resendButton = document.getElementById('resendManualProfileOtp');
+        if (!resendButton) return;
+        const key = `manual_otp_resend_until_${email.toLowerCase()}`;
+        let until = Number(localStorage.getItem(key) || 0);
+        if (!until) {
+            until = Date.now() + 60000;
+            localStorage.setItem(key, String(until));
+        }
+        if (this.manualProfileResendTimer) clearInterval(this.manualProfileResendTimer);
+        const update = () => {
+            const remaining = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+            resendButton.disabled = remaining > 0;
+            resendButton.textContent = remaining > 0 ? `Resend code in ${remaining}s` : 'Resend code';
+            if (remaining === 0) {
+                clearInterval(this.manualProfileResendTimer);
+                this.manualProfileResendTimer = null;
+                localStorage.removeItem(key);
+            }
+        };
+        update();
+        this.manualProfileResendTimer = setInterval(update, 1000);
+    }
+    async resendManualProfileOTP() {
+        if (!this.pendingManualProfile || this.manualProfileRequestInProgress) return;
+        const resendButton = document.getElementById('resendManualProfileOtp');
+        const status = document.getElementById('manualProfileVerificationStatus');
+        if (resendButton?.disabled) return;
+        this.manualProfileRequestInProgress = true;
+        if (resendButton) {
+            resendButton.disabled = true;
+            resendButton.textContent = 'Sending...';
+        }
+        try {
+            const response = await fetch(APPS_SCRIPT_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify({ action: 'sendManualProfileOTP', email: this.pendingManualProfile.email })
+            });
+            const result = await response.json();
+            if (!response.ok || !result.success) throw new Error(result.message || 'Could not resend the verification code.');
+            this.startManualProfileResendCooldown(this.pendingManualProfile.email);
+            if (status) {
+                status.textContent = 'A new verification code was sent to your email.';
+                status.classList.remove('account-status-error');
+            }
+        } catch (error) {
+            if (status) {
+                status.textContent = error.message || 'Could not resend the verification code.';
+                status.classList.add('account-status-error');
+            }
+            if (resendButton) {
+                resendButton.disabled = false;
+                resendButton.textContent = 'Resend code';
+            }
+        } finally {
+            this.manualProfileRequestInProgress = false;
+        }
+    }
     resetManualProfileVerification() {
+        if (this.manualProfileResendTimer) {
+            clearInterval(this.manualProfileResendTimer);
+            this.manualProfileResendTimer = null;
+        }
+        const resendButton = document.getElementById('resendManualProfileOtp');
+        if (resendButton) {
+            resendButton.disabled = true;
+            resendButton.textContent = 'Resend code';
+        }
         this.pendingManualProfile = null;
         const nameInput = document.getElementById('regName');
         const emailInput = document.getElementById('regEmail');
@@ -673,6 +852,32 @@ class CustomerManager {
 
     { return JSON.parse(localStorage.getItem('p3_saved_customers') || '[]'); }
     setSavedCustomers(customers) { localStorage.setItem('p3_saved_customers', JSON.stringify(customers)); }
+
+    getDuplicateTransactionHistoryIndices(customer) {
+        const history = Array.isArray(customer.history) ? customer.history : [];
+        const transactions = history.map((entry, index) => ({ entry, index }))
+            .filter(({ entry }) => entry.type !== 'payment')
+            .sort((left, right) => {
+                const leftTime = Date.parse(left.entry.createdAt || left.entry.timestamp);
+                const rightTime = Date.parse(right.entry.createdAt || right.entry.timestamp);
+                const safeLeftTime = Number.isFinite(leftTime) ? leftTime : 0;
+                const safeRightTime = Number.isFinite(rightTime) ? rightTime : 0;
+                return safeLeftTime - safeRightTime || left.index - right.index;
+            });
+        const retained = [];
+        const duplicateIndices = [];
+        transactions.forEach(({ entry, index }) => {
+            const timestamp = entry.createdAt || entry.timestamp;
+            const prior = findSameDayDuplicateReceipt({
+                client: customer.name,
+                total: entry.total,
+                items: entry.items
+            }, retained, new Date(timestamp));
+            if (prior) duplicateIndices.push(index);
+            else retained.push({ ...entry, client: customer.name });
+        });
+        return duplicateIndices;
+    }
 
     renderCustomerSuggestions() {
         const select = document.getElementById('customerSelect');
@@ -894,6 +1099,7 @@ class CustomerManager {
             ? customers.map(c => {
                 let historyHtml = '';
                 const history = Array.isArray(c.history) ? c.history.slice() : [];
+                const duplicateHistoryIndices = new Set(this.getDuplicateTransactionHistoryIndices(c));
                 const legacyPayments = (Array.isArray(c.depositPayments) ? c.depositPayments : [])
                     .filter(payment => !payment.historyId)
                     .map(payment => ({ type: 'payment', amount: payment.amount, method: payment.method, timestamp: payment.timestamp, legacy: true }));
@@ -907,6 +1113,12 @@ class CustomerManager {
                     historyHtml = `
                     <div class="statement-share-controls">
                         <button type="button" class="btn-primary" onclick="customerManager.toggleStatementShare(this)" aria-expanded="false">Share statement</button>
+                        <div class="statement-more-actions">
+                            <button type="button" class="statement-more-button" onclick="customerManager.toggleDuplicateTransactionActions(this)" aria-label="More statement actions" title="More actions" aria-expanded="false"><i class="fas fa-ellipsis-v" aria-hidden="true"></i></button>
+                            <div class="statement-more-menu" hidden>
+                                <button type="button" onclick="customerManager.removeDuplicateTransactions(${c.id}, this)">Remove duplicate transaction history</button>
+                            </div>
+                        </div>
                         <div class="statement-share-menu" hidden>
                             <p>Anyone with the link can view these transactions. Links do not expire.</p>
                             <button type="button" class="btn-secondary" onclick="customerManager.shareCustomerStatement(${c.id}, this, false)">Share all</button>
@@ -956,6 +1168,7 @@ class CustomerManager {
                                             <button class="customer-add-btn" style="padding:4px 10px; font-size:12px; margin:0;" onclick="customerManager.viewTextReceipt('${h.store.replace(/'/g, "\\'")}', '${h.timestamp}', '${c.name.replace(/'/g, "\\'")}', ${h.total}, ${h.paid}, '${itemsJsonStr}', '${h.receiptRef || `ER-${h.id}`}')">
                                                 <i class="fas fa-file-invoice"></i> Receipt
                                             </button>
+                                            ${duplicateHistoryIndices.has(h.statementIndex) ? `<button type="button" class="statement-remove-duplicate" onclick="customerManager.removeDuplicateTransaction(${c.id}, ${h.statementIndex})" aria-label="Remove duplicate transaction and keep original" title="Remove duplicate transaction"><i class="fas fa-pencil-alt" aria-hidden="true"></i></button>` : ''}
                                         </td>
                                     </tr>`;
                                 }).join('')}
@@ -998,6 +1211,77 @@ class CustomerManager {
         const menu = button.parentElement.querySelector('.statement-share-menu');
         menu.hidden = !menu.hidden;
         button.setAttribute('aria-expanded', String(!menu.hidden));
+    }
+    toggleDuplicateTransactionActions(button) {
+        const menu = button.parentElement.querySelector('.statement-more-menu');
+        menu.hidden = !menu.hidden;
+        button.setAttribute('aria-expanded', String(!menu.hidden));
+    }
+    removeDuplicateTransaction(id, historyIndex) {
+        const customers = this.getSavedCustomers();
+        const customer = customers.find(item => String(item.id) === String(id));
+        if (!customer) return alert('This customer is no longer available. Refresh the customer list.');
+        const duplicateIndices = this.getDuplicateTransactionHistoryIndices(customer);
+        if (!duplicateIndices.includes(Number(historyIndex))) {
+            return alert('This transaction is no longer a duplicate. Refresh the customer list.');
+        }
+        if (!confirm(`Remove this duplicate transaction from ${customer.name}'s statement? The original transaction will be kept.`)) return;
+        this.removeDuplicateTransactionEntries(customers, customer, [Number(historyIndex)]);
+    }
+    removeDuplicateTransactions(id, button) {
+        const customers = this.getSavedCustomers();
+        const customer = customers.find(item => String(item.id) === String(id));
+        if (!customer) return alert('This customer is no longer available. Refresh the customer list.');
+        const duplicateIndices = this.getDuplicateTransactionHistoryIndices(customer);
+        if (!duplicateIndices.length) return alert('No duplicate transaction history was found.');
+        if (!confirm(`Remove ${duplicateIndices.length} duplicate transaction${duplicateIndices.length === 1 ? '' : 's'} from ${customer.name}'s statement? Original transactions will be kept.`)) return;
+        this.removeDuplicateTransactionEntries(customers, customer, duplicateIndices);
+        if (button) button.closest('.statement-more-menu').hidden = true;
+    }
+    removeDuplicateTransactionEntries(customers, customer, duplicateIndices) {
+        const history = Array.isArray(customer.history) ? customer.history : [];
+        const removeIndices = new Set(duplicateIndices);
+        const removedEntries = history.filter((_, index) => removeIndices.has(index));
+        const dueCents = Math.round(Number(customer.due || 0) * 100);
+        const depositCents = Math.round(Number(customer.deposit || 0) * 100);
+        if (!Number.isSafeInteger(dueCents) || dueCents < 0 || !Number.isSafeInteger(depositCents) || depositCents < 0) {
+            return alert('The customer balance is invalid. No transactions were removed.');
+        }
+        let balanceCents = depositCents - dueCents;
+        for (const entry of removedEntries) {
+            const totalCents = Math.round(Number(entry.total) * 100);
+            const paidCents = Math.round(Number(entry.paid) * 100);
+            if (!Number.isSafeInteger(totalCents) || !Number.isSafeInteger(paidCents)) {
+                return alert('A duplicate transaction has invalid amounts. No transactions were removed.');
+            }
+            balanceCents -= paidCents - totalCents;
+            if (!Number.isSafeInteger(balanceCents)) {
+                return alert('The adjusted customer balance is invalid. No transactions were removed.');
+            }
+        }
+
+        const snapshots = JSON.parse(localStorage.getItem('p3_pos_snapshots') || '[]');
+        if (!Array.isArray(snapshots)) return alert('Saved receipt history is invalid. No transactions were removed.');
+        const customerName = String(customer.name || '').trim().toLowerCase();
+        const remainingSnapshots = snapshots.filter(snapshot => !removedEntries.some(entry => {
+            if (!snapshot || String(snapshot.client || '').trim().toLowerCase() !== customerName) return false;
+            if (entry.receiptRef && snapshot.receiptRef) {
+                return String(entry.receiptRef) === String(snapshot.receiptRef);
+            }
+            return entry.id != null && snapshot.id != null && String(entry.id) === String(snapshot.id);
+        }));
+
+        customer.history = history.filter((_, index) => !removeIndices.has(index));
+        customer.due = Math.max(0, -balanceCents) / 100;
+        customer.deposit = Math.max(0, balanceCents) / 100;
+        localStorage.setItem('p3_pos_snapshots', JSON.stringify(remainingSnapshots));
+        this.setSavedCustomers(customers);
+        this.renderCustomersList();
+        this.renderCustomerSuggestions();
+        this.renderSelectedCustomerBalance(customer);
+        if (typeof renderSavedReceipts === 'function') renderSavedReceipts();
+        if (typeof renderDownloadedReceipts === 'function') renderDownloadedReceipts();
+        alert(`Removed ${removedEntries.length} duplicate transaction${removedEntries.length === 1 ? '' : 's'}. The original transaction was kept.`);
     }
     selectStatementEntries(button) {
         const details = button.closest('.customer-details');
@@ -1308,6 +1592,17 @@ function formatItemName(name) {
     return cleanName ? cleanName.charAt(0).toUpperCase() + cleanName.slice(1) : '';
 }
 
+function prioritizeProductSuggestions(suggestions, query = '') {
+    const normalizedQuery = String(query || '').trim().toLowerCase();
+    return [...suggestions].sort((first, second) => {
+        const firstName = String(first.name ?? first.originalName ?? '');
+        const secondName = String(second.name ?? second.originalName ?? '');
+        const firstPriority = normalizedQuery && firstName.toLowerCase().startsWith(normalizedQuery) ? 0 : 1;
+        const secondPriority = normalizedQuery && secondName.toLowerCase().startsWith(normalizedQuery) ? 0 : 1;
+        return firstPriority - secondPriority || firstName.localeCompare(secondName);
+    });
+}
+
 class InventoryPriceManager {
     constructor() { this.pendingApprovals = []; this.priceManagementEditing = false; this.priceManagementSnapshot = ''; }
     getAutoPrices() {
@@ -1323,10 +1618,10 @@ class InventoryPriceManager {
         this.renderPriceManagementTable();
     }
 
-    renderProductSuggestions() {
+    renderProductSuggestions(query = '') {
         const datalist = document.getElementById('managedProductSuggestions');
         if (!datalist) return;
-        datalist.innerHTML = this.getProductSuggestions()
+        datalist.innerHTML = prioritizeProductSuggestions(this.getProductSuggestions(), query)
             .map(item => `<option value="${this.escapeAttribute(item.name)}">${item.price > 0 ? `R ${item.price.toFixed(2)}` : 'Price not set'}</option>`)
             .join('');
     }
@@ -1351,7 +1646,7 @@ class InventoryPriceManager {
         return [...suggestions.values()].sort((first, second) => first.name.localeCompare(second.name));
     }
 
-    renderStockFormSuggestions() {
+    renderStockFormSuggestions(query = document.getElementById('stockNameInput')?.value || '') {
         const nameList = document.getElementById('stockItemNameSuggestions');
         const costList = document.getElementById('stockCostPriceSuggestions');
         const sellList = document.getElementById('stockSellPriceSuggestions');
@@ -1359,9 +1654,9 @@ class InventoryPriceManager {
         const savedBarcodedNames = new Set(stockManager.getStoredStock()
             .filter(item => String(item.barcode || '').trim())
             .map(item => String(item.name || '').trim().toLowerCase()));
-        const suggestions = Object.values(this.getAutoPrices())
+        const stockSuggestions = Object.values(this.getAutoPrices())
             .filter(item => item.originalName && !savedBarcodedNames.has(item.originalName.trim().toLowerCase()))
-            .sort((first, second) => first.originalName.localeCompare(second.originalName));
+        const suggestions = prioritizeProductSuggestions(stockSuggestions, query);
         nameList.innerHTML = suggestions
             .map(item => `<option value="${this.escapeAttribute(item.originalName)}">${Number(item.price) > 0 ? `Sell R ${Number(item.price).toFixed(2)}` : 'Price not set'}</option>`)
             .join('');
@@ -2287,32 +2582,70 @@ class CartManager {
         const bulkInput = document.getElementById('bulkData');
         const status = document.getElementById('importStatus');
         const lines = bulkInput.value.split('\n').filter(line => line.trim());
-        const pastedItems = [];
+        const itemsByName = new Map();
+        this.cart.filter(item => item.name !== 'Sample Product').forEach(item => {
+            const key = String(item.name || '').trim().toLocaleLowerCase();
+            if (!key) return;
+            const existing = itemsByName.get(key);
+            if (existing) existing.qty += Math.max(1, parseInt(item.qty, 10) || 1);
+            else itemsByName.set(key, { ...item, qty: Math.max(1, parseInt(item.qty, 10) || 1) });
+        });
+        const pastedNames = new Set();
         lines.forEach(line => {
             if (!line.trim()) return;
             const clean = line.trim(); let parts = clean.split(/\s+/), qty = 1;
             if (parts.length > 1 && /^\d+$/.test(parts[parts.length - 1])) qty = parseInt(parts.pop());
             const nameConstruct = parts.join(' ');
             if (!nameConstruct) return;
-            const match = inventoryPriceManager.lookupPrice(nameConstruct);
-            const historicalPrice = match ? match.price : 0;
-            inventoryPriceManager.registerOrderingItem(nameConstruct, historicalPrice);
-            pastedItems.push({ id: Math.floor(Date.now() + Math.random() * 1000), name: nameConstruct, price: historicalPrice, qty });
+            const key = nameConstruct.toLocaleLowerCase();
+            const existing = itemsByName.get(key);
+            if (existing) {
+                existing.qty += qty;
+            } else {
+                const match = inventoryPriceManager.lookupPrice(nameConstruct);
+                const historicalPrice = match ? match.price : 0;
+                inventoryPriceManager.registerOrderingItem(nameConstruct, historicalPrice);
+                itemsByName.set(key, { id: Math.floor(Date.now() + Math.random() * 1000), name: nameConstruct, price: historicalPrice, qty });
+            }
+            pastedNames.add(key);
         });
-        if (!pastedItems.length) {
+        if (!pastedNames.size) {
             if (status) status.innerHTML = '<span class="status-error">Please paste at least one item.</span>';
             return;
         }
-        this.cart = this.cart.filter(item => item.name !== 'Sample Product');
-        this.cart.push(...pastedItems);
+        this.cart = Array.from(itemsByName.values());
         bulkInput.value = '';
         this.render();
         const firstPriceInput = document.querySelector('.item-row input[type="number"]:not(.qty-box)');
-        if (status) status.innerHTML = `<span class="status-success">${pastedItems.length} item${pastedItems.length === 1 ? '' : 's'} pasted. Add price${pastedItems.length === 1 ? '' : 's'} now.</span>`;
+        if (status) status.innerHTML = `<span class="status-success">${pastedNames.size} unique item${pastedNames.size === 1 ? '' : 's'} added. Add price${pastedNames.size === 1 ? '' : 's'} now.</span>`;
         if (firstPriceInput) {
             firstPriceInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
             firstPriceInput.focus();
         }
+    }
+    renderImportPreview() {
+        const input = document.getElementById('bulkData');
+        const preview = document.getElementById('bulkImportPreview');
+        if (!input || !preview) return;
+        const previewItems = new Map();
+        input.value.split('\n').forEach(line => {
+            const parts = line.trim().split(/\s+/);
+            if (!parts[0]) return;
+            let qty = 1;
+            if (parts.length > 1 && /^\d+$/.test(parts[parts.length - 1])) qty = Math.max(1, parseInt(parts.pop(), 10));
+            const name = parts.join(' ');
+            const key = name.toLocaleLowerCase();
+            const existing = previewItems.get(key);
+            if (existing) existing.qty += qty;
+            else previewItems.set(key, { name, qty });
+        });
+        if (!previewItems.size) {
+            preview.replaceChildren();
+            preview.classList.add('hidden');
+            return;
+        }
+        preview.innerHTML = `<strong>Import preview</strong><ul>${Array.from(previewItems.values()).map(item => `<li>${this.escapeHtml(item.name)} <span>×${item.qty}</span></li>`).join('')}</ul>`;
+        preview.classList.remove('hidden');
     }
     renderBulkItemSuggestions() {
         const input = document.getElementById('bulkData');
@@ -2329,9 +2662,10 @@ class CartManager {
             list.classList.add('hidden');
             return;
         }
-        const matches = inventoryPriceManager.getProductSuggestions()
-            .filter(item => item.name.toLowerCase().includes(name.toLowerCase()))
-            .slice(0, 8);
+        const matches = prioritizeProductSuggestions(
+            inventoryPriceManager.getProductSuggestions().filter(item => item.name.toLowerCase().includes(name.toLowerCase())),
+            name
+        ).slice(0, 8);
         list.innerHTML = matches.map(item => `
             <button type="button" class="bulk-item-suggestion" role="option" data-item-name="${this.escapeHtml(item.name)}">
                 <span>${this.escapeHtml(item.name)}</span>
@@ -2402,10 +2736,11 @@ class CartManager {
     handleClearCart() { if (confirm("Clear all items?")) { this.cart = []; this.render(); } }
 
     calculateTotals() {
+        const settings = typeof authManager === 'undefined' ? {} : (authManager.settings || {});
         let sub = this.cart.reduce((s, i) => s + (parseFloat(i.price || 0) * parseInt(i.qty || 1)), 0),
-            discountPct = parseFloat(document.getElementById('discount').value || 0) / 100,
+            discountPct = settings.enableDiscount === false ? 0 : parseFloat(document.getElementById('discount').value || 0) / 100,
             discountAmt = sub * discountPct, subAfterDiscount = sub - discountAmt,
-            txVal = subAfterDiscount * (parseFloat(document.getElementById('tax').value || 0) / 100),
+            txVal = subAfterDiscount * (settings.enableTax === false ? 0 : parseFloat(document.getElementById('tax').value || 0) / 100),
             total = subAfterDiscount + txVal,
             pd = parseFloat(document.getElementById('paid').value) || 0,
             onlinePaid = parseFloat(document.getElementById('online').value) || 0,
@@ -2413,7 +2748,25 @@ class CartManager {
         return { sub, discountAmt, txVal, total, pd, onlinePaid, totalPaid, change };
     }
 
+    editAdjustment(type) {
+        if (!['tax', 'discount'].includes(type)) return;
+        const enabled = type === 'tax' ? authManager.settings.enableTax : authManager.settings.enableDiscount;
+        if (!enabled) return alert(`${type === 'tax' ? 'Tax' : 'Discount'} is disabled in profile settings.`);
+        const input = document.getElementById(type);
+        const current = Number(input.value || 0);
+        const rawValue = prompt(`Enter ${type} percentage (0 to 100):`, current.toFixed(2));
+        if (rawValue === null) return;
+        const value = Number(rawValue);
+        if (!Number.isFinite(value) || value < 0 || value > 100) {
+            return alert(`Enter a ${type} percentage between 0 and 100.`);
+        }
+        input.value = value.toFixed(2);
+        authManager.updateReceiptAdjustmentControls();
+        this.updateUI();
+    }
+
     updateUI() {
+        if (typeof authManager !== 'undefined') authManager.updateReceiptAdjustmentControls();
         if (this.cart.length === 0) window.activeReceiptShareSnapshot = null;
         const receiptBox = document.getElementById('receipt-box'); if (!receiptBox) return;
         const data = this.calculateTotals();
@@ -2517,11 +2870,23 @@ class CartManager {
         }
     }
     if (window.activeReceiptShareSnapshot?.saved) return;
+    const existingSnapshots = JSON.parse(localStorage.getItem('p3_pos_snapshots') || '[]');
+    const duplicateReceipt = findSameDayDuplicateReceipt({
+        client: clientName,
+        total: totals.total,
+        items: this.cart
+    }, existingSnapshots);
+    if (duplicateReceipt) {
+        if (!confirm(buildDuplicateReceiptConfirmationMessage(clientName, duplicateReceipt))) return;
+    } else if (!confirm(buildNewReceiptConfirmationMessage(clientName, this.cart, totals.total))) {
+        return;
+    }
     const receiptRef = receiptPayload.id === RECEIPT_REF_PENDING ? nextDailyReceiptReference() : receiptPayload.id;
     receiptPayload.id = receiptRef;
     this.updateUI();
     let shareUrl = '';
-    const timestampStr = new Date().toLocaleString();
+    const createdAt = new Date();
+    const timestampStr = createdAt.toLocaleString();
     const activeStore = document.getElementById('storeSelect').value;
 
     let snapshotImage = '';
@@ -2535,6 +2900,7 @@ class CartManager {
         receiptRef,
         shareUrl,
         timestamp: timestampStr, 
+        createdAt: createdAt.toISOString(),
         store: activeStore, 
         client: clientName, 
         paid: totals.totalPaid, 
@@ -2887,7 +3253,13 @@ window.onload = function () {
     });
 
     document.querySelectorAll('input[type=text], input[type=number]').forEach(el => el.oninput = () => cartManager.updateUI());
-    document.getElementById('stockNameInput')?.addEventListener('input', () => stockManager.fillSuggestedStockPrices());
+    document.getElementById('stockNameInput')?.addEventListener('input', event => {
+        stockManager.fillSuggestedStockPrices();
+        inventoryPriceManager.renderStockFormSuggestions(event.target.value);
+    });
+    document.getElementById('saleManualItemName')?.addEventListener('input', event => {
+        inventoryPriceManager.renderProductSuggestions(event.target.value);
+    });
     const bulkData = document.getElementById('bulkData');
     const bulkItemSuggestions = document.getElementById('bulkItemSuggestions');
     bulkData?.addEventListener('input', () => cartManager.renderBulkItemSuggestions());
@@ -3546,6 +3918,14 @@ function openView(type, draftId) {
     if (type !== 'priceMgmt' && !inventoryPriceManager.leavePriceManagementEdit()) return;
     modal.classList.toggle('price-management-fullscreen', type === 'priceMgmt');
     modal.classList.toggle('customer-management-fullscreen', type === 'customers');
+    modal.classList.remove('ordering-fullscreen');
+    const orderingFullscreenButton = modal.querySelector('.ordering-fullscreen-toggle');
+    if (orderingFullscreenButton) {
+        orderingFullscreenButton.setAttribute('aria-pressed', 'false');
+        orderingFullscreenButton.setAttribute('aria-label', 'Expand ordering');
+        orderingFullscreenButton.title = 'Expand ordering';
+        orderingFullscreenButton.innerHTML = '<i class="fas fa-expand" aria-hidden="true"></i>';
+    }
     document.querySelectorAll('#viewsModal .view-panel').forEach(v => v.classList.remove('active'));
     
     const panel = document.getElementById('view-' + type);
@@ -3586,42 +3966,130 @@ function openView(type, draftId) {
     modal.style.display = 'flex';
 }
 
+const orderingSelection = new Map();
+
+window.toggleOrderingFullscreen = function() {
+    const modal = document.getElementById('viewsModal');
+    const button = modal?.querySelector('.ordering-fullscreen-toggle');
+    if (!modal || !button) return;
+    const expanded = modal.classList.toggle('ordering-fullscreen');
+    button.setAttribute('aria-pressed', String(expanded));
+    button.setAttribute('aria-label', expanded ? 'Exit fullscreen ordering' : 'Expand ordering');
+    button.title = expanded ? 'Exit fullscreen ordering' : 'Expand ordering';
+    button.innerHTML = `<i class="fas fa-${expanded ? 'compress' : 'expand'}" aria-hidden="true"></i>`;
+};
+
+function getSelectedOrderingItems() {
+    const prices = inventoryPriceManager.getAutoPrices();
+    return Array.from(orderingSelection, ([key, qty]) => {
+        const item = prices[key];
+        return item ? { key, name: item.originalName, qty, price: Number(item.price) || 0 } : null;
+    }).filter(Boolean);
+}
+
+function updateOrderingSelectionUI() {
+    const actions = document.getElementById('orderingSelectionActions');
+    const count = document.getElementById('orderingSelectionCount');
+    if (!actions || !count) return;
+    count.textContent = `${orderingSelection.size} selected`;
+    actions.hidden = orderingSelection.size === 0;
+}
+
 function renderOrderingItems(searchTerm) {
     const container = document.getElementById('orderingItems');
     if (!container) return;
     const query = (searchTerm ?? document.getElementById('orderingSearchInput')?.value ?? '').trim().toLowerCase();
     const prices = inventoryPriceManager.getAutoPrices();
+    const uniqueNames = new Set();
     const items = Object.keys(prices)
         .map(key => ({ key, ...prices[key] }))
-        .filter(item => !query || item.originalName.toLowerCase().includes(query))
+        .filter(item => {
+            const name = String(item.originalName || '').trim().toLowerCase();
+            if (!name || uniqueNames.has(name)) return false;
+            uniqueNames.add(name);
+            return !query || name.includes(query);
+        })
         .sort((first, second) => first.originalName.localeCompare(second.originalName));
     if (!items.length) {
         container.innerHTML = '<p class="text-muted">No ordering items found.</p>';
+        updateOrderingSelectionUI();
         return;
     }
     container.innerHTML = items.map(item => `
-        <label class="ordering-item">
-            <input type="checkbox" value="${cartManager.escapeHtml(item.key)}">
-            <span>${cartManager.escapeHtml(formatItemName(item.originalName))}</span>
+        <div class="ordering-item" data-order-key="${cartManager.escapeHtml(item.key)}">
+            <label class="ordering-item-name">
+                <input type="checkbox" class="ordering-item-select" aria-label="Select ${cartManager.escapeHtml(item.originalName)}" ${orderingSelection.has(item.key) ? 'checked' : ''}>
+                <span>${cartManager.escapeHtml(formatItemName(item.originalName))}</span>
+            </label>
             <span class="ordering-item-price">R ${Number(item.price || 0).toFixed(2)}</span>
-        </label>`).join('');
+            <label class="ordering-item-quantity">Qty<input type="number" class="ordering-item-qty" min="1" step="1" value="${orderingSelection.get(item.key) || 1}" aria-label="Quantity for ${cartManager.escapeHtml(item.originalName)}"></label>
+        </div>`).join('');
+    container.querySelectorAll('.ordering-item').forEach(row => {
+        const key = row.dataset.orderKey;
+        const checkbox = row.querySelector('.ordering-item-select');
+        const quantity = row.querySelector('.ordering-item-qty');
+        checkbox.addEventListener('change', () => {
+            if (checkbox.checked) orderingSelection.set(key, Math.max(1, parseInt(quantity.value, 10) || 1));
+            else orderingSelection.delete(key);
+            updateOrderingSelectionUI();
+        });
+        quantity.addEventListener('change', () => {
+            quantity.value = String(Math.max(1, parseInt(quantity.value, 10) || 1));
+            if (checkbox.checked) orderingSelection.set(key, Number(quantity.value));
+        });
+    });
+    updateOrderingSelectionUI();
 }
 
 window.searchOrderingItems = function() {
     renderOrderingItems();
 };
 
+window.copySelectedOrderingItems = async function() {
+    const text = getSelectedOrderingItems().map(item => `${item.name} | Qty: ${item.qty}`).join('\n');
+    if (!text) return alert('Select at least one ordering item first.');
+    try {
+        await navigator.clipboard.writeText(text);
+        alert('Selected ordering items copied.');
+    } catch (error) {
+        window.prompt('Copy the selected ordering items:', text);
+    }
+};
+
+window.shareSelectedOrderingItems = async function() {
+    const text = getSelectedOrderingItems().map(item => `${item.name} | Qty: ${item.qty}`).join('\n');
+    if (!text) return alert('Select at least one ordering item first.');
+    if (navigator.share) {
+        try {
+            await navigator.share({ title: 'Selected ordering items', text });
+            return;
+        } catch (error) {
+            if (error.name === 'AbortError') return;
+        }
+    }
+    try {
+        await navigator.clipboard.writeText(text);
+        alert('Selected items copied. Paste them into your preferred app.');
+    } catch (error) {
+        window.prompt('Copy the selected ordering items:', text);
+    }
+};
+
 window.finishOrdering = function() {
-    const prices = inventoryPriceManager.getAutoPrices();
-    const selected = Array.from(document.querySelectorAll('#orderingItems input[type="checkbox"]:checked'));
+    const selected = getSelectedOrderingItems();
     if (!selected.length) return alert('Select at least one item for the cart.');
-    selected.forEach(checkbox => {
-        const item = prices[checkbox.value];
-        if (!item) return;
-        const existing = cartManager.cart.find(cartItem => cartItem.name.toLowerCase() === item.originalName.toLowerCase());
-        if (existing) existing.qty += 1;
-        else cartManager.cart.push({ id: Math.floor(Date.now() + Math.random() * 1000), name: item.originalName, price: item.price || 0, qty: 1 });
+    selected.forEach(item => {
+        const matches = cartManager.cart.filter(cartItem => String(cartItem.name || '').trim().toLowerCase() === item.name.trim().toLowerCase());
+        if (matches.length) {
+            const keep = matches[0];
+            keep.qty = matches.reduce((total, cartItem) => total + Math.max(1, parseInt(cartItem.qty, 10) || 1), item.qty);
+            if (!Number(keep.price)) keep.price = item.price;
+            cartManager.cart = cartManager.cart.filter(cartItem => !matches.includes(cartItem) || cartItem === keep);
+        } else {
+            cartManager.cart.push({ id: Math.floor(Date.now() + Math.random() * 1000), name: item.name, price: item.price, qty: item.qty });
+        }
     });
+    orderingSelection.clear();
     cartManager.render();
     closeViewsModal();
 };
@@ -4051,10 +4519,42 @@ window.shareReceiptPdf = async function() {
     }
 };
 
-window.shareReceiptTelegram = function() {
+window.shareReceiptTelegram = async function() {
+    const text = getReceiptShareText();
+    if (!text) return alert('Cart is empty! Add items before sharing.');
+
     const receiptLink = window.getReceiptShareLink();
-    const text = `Receipt from ${document.getElementById('storeSelect')?.value || 'Easy Receipt'}`;
-    window.open(`https://t.me/share/url?url=${encodeURIComponent(receiptLink)}&text=${encodeURIComponent(text)}`, '_blank');
+    const shareText = receiptLink ? `${text}\n\nReceipt link: ${receiptLink}` : text;
+
+    if (navigator.share) {
+        try {
+            const canvas = window.html2canvas
+                ? await html2canvas(document.getElementById('receipt-box'), { scale: 2, backgroundColor: '#ffffff' })
+                : null;
+            const blob = canvas
+                ? await new Promise(resolve => canvas.toBlob(resolve, 'image/png'))
+                : null;
+            const file = blob ? new File([blob], `receipt-${Date.now()}.png`, { type: 'image/png' }) : null;
+            const shareData = { title: 'Receipt', text: shareText, ...(file ? { files: [file] } : {}) };
+
+            if (!file || !navigator.canShare || navigator.canShare(shareData)) {
+                await navigator.share(shareData);
+                return;
+            }
+            await navigator.share({ title: 'Receipt', text: shareText });
+            return;
+        } catch (error) {
+            if (error.name === 'AbortError') return;
+            console.error('Native receipt sharing failed:', error);
+        }
+    }
+
+    try {
+        await navigator.clipboard.writeText(shareText);
+        alert('Receipt copied. Choose Telegram or another app to paste it.');
+    } catch (error) {
+        window.prompt('Copy the receipt:', shareText);
+    }
 };
 
 window.shareReceiptNative = async function() {
@@ -4079,6 +4579,50 @@ window.closeShareOptions = function() {
     if (modal) modal.remove();
 };
 
+window.getCurrentOrderText = function() {
+    const itemsByName = new Map();
+    (window.cartManager?.cart || []).forEach(item => {
+        const name = String(item.name || '').trim();
+        if (!name || name === 'Sample Product') return;
+        const key = name.toLocaleLowerCase();
+        const qty = Math.max(1, parseInt(item.qty, 10) || 1);
+        const existing = itemsByName.get(key);
+        if (existing) existing.qty += qty;
+        else itemsByName.set(key, { name, qty });
+    });
+    return Array.from(itemsByName.values()).map(item => `${item.name} | Qty: ${item.qty}`).join('\n');
+};
+
+window.copyCurrentOrder = async function() {
+    const text = window.getCurrentOrderText();
+    if (!text) return alert('The order is empty.');
+    try {
+        await navigator.clipboard.writeText(text);
+        alert('Order copied.');
+    } catch (error) {
+        window.prompt('Copy the order:', text);
+    }
+};
+
+window.shareCurrentOrder = async function() {
+    const text = window.getCurrentOrderText();
+    if (!text) return alert('The order is empty.');
+    if (navigator.share) {
+        try {
+            await navigator.share({ title: 'Order', text });
+            return;
+        } catch (error) {
+            if (error.name === 'AbortError') return;
+        }
+    }
+    try {
+        await navigator.clipboard.writeText(text);
+        alert('Order copied. Paste it into your preferred app.');
+    } catch (error) {
+        window.prompt('Copy the order:', text);
+    }
+};
+
 window.openShareOptions = function() {
     if (!window.cartManager || window.cartManager.cart.length === 0) return alert('Cart is empty! Add items before sharing.');
     const existing = document.getElementById('shareOptionsModal');
@@ -4091,9 +4635,9 @@ window.openShareOptions = function() {
         <h3 class="modal-heading"><i class="fas fa-share-alt"></i> Share Receipt</h3>
         <div class="flex-gap-10">
             <button class="btn-secondary" onclick="copyReceiptLink(); document.getElementById('shareOptionsModal').remove()"><i class="fas fa-link"></i> Copy Receipt Link</button>
-            <button class="btn-share" onclick="shareReceiptAction(); document.getElementById('shareOptionsModal').remove()"><i class="fab fa-whatsapp"></i> WhatsApp</button>
+            <button class="btn-primary" onclick="shareReceiptNative(); document.getElementById('shareOptionsModal').remove()"><i class="fas fa-share-alt"></i> Share Receipt</button>
             <button class="btn-primary" onclick="openReceiptEmail(); document.getElementById('shareOptionsModal').remove()"><i class="fas fa-envelope"></i> Email</button>
-            <button class="btn-primary" onclick="shareReceiptTelegram(); document.getElementById('shareOptionsModal').remove()"><i class="fab fa-telegram"></i> Telegram</button>
+            <button class="btn-primary" onclick="shareReceiptTelegram(); document.getElementById('shareOptionsModal').remove()"><i class="fab fa-telegram"></i> Share via Telegram</button>
             <button class="btn-primary" onclick="shareReceiptText(); document.getElementById('shareOptionsModal').remove()"><i class="fas fa-file-lines"></i> Share Text</button>
             <button class="btn-secondary" onclick="copyReceiptText(); document.getElementById('shareOptionsModal').remove()"><i class="fas fa-copy"></i> Copy Text</button>
             <button class="btn-primary" onclick="shareReceiptPng(); document.getElementById('shareOptionsModal').remove()"><i class="fas fa-image"></i> Share Original PNG</button>

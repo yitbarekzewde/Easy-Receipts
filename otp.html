@@ -95,6 +95,15 @@
             background: #f71303;
         }
 
+        .auth-form button:disabled {
+            background: #94a3b8;
+            cursor: not-allowed;
+        }
+
+        .otp-resend-row {
+            margin-top: 10px;
+        }
+
         /* Utility class to hide sections smoothly */
         .hidden {
             display: none;
@@ -124,8 +133,11 @@
         <!-- Step 2: OTP Code Input (Hidden by default) -->
         <div id="otp-section" class="hidden">
             <label for="otpCode">Enter 6-Digit Code</label>
-            <input type="text" id="otpCode" placeholder="123456" required>
+            <input type="text" id="otpCode" placeholder="123456" required inputmode="numeric" autocomplete="one-time-code" maxlength="6">
             <button id="verifyOtpBtn">Verify & Login</button>
+            <div class="otp-resend-row">
+                <button type="button" id="resendOtpBtn" disabled>Resend OTP</button>
+            </div>
         </div>
 
         <!-- Required for Firebase reCAPTCHA -->
@@ -158,36 +170,92 @@
             }
         });
 
+        let resendTimer = null;
+
+        function startOtpResendCooldown(phoneNumber) {
+            const resendButton = document.getElementById('resendOtpBtn');
+            const key = `otp_resend_until_${phoneNumber}`;
+            let until = Number(localStorage.getItem(key) || 0);
+            if (!until) {
+                until = Date.now() + 60000;
+                localStorage.setItem(key, String(until));
+            }
+            if (resendTimer) clearInterval(resendTimer);
+
+            const update = () => {
+                const remaining = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+                resendButton.disabled = remaining > 0;
+                resendButton.textContent = remaining > 0 ? `Resend OTP in ${remaining}s` : 'Resend OTP';
+                if (remaining === 0) {
+                    clearInterval(resendTimer);
+                    resendTimer = null;
+                    localStorage.removeItem(key);
+                }
+            };
+            update();
+            resendTimer = setInterval(update, 1000);
+        }
+
+        function normalizePhoneNumber(phoneNumber) {
+            const compact = phoneNumber.trim().replace(/[\s()-]/g, '');
+            return compact.startsWith('+') ? compact : '';
+        }
+
+        function getPhoneOtpError(error) {
+            if (error.code === 'auth/operation-not-allowed') {
+                return 'Phone SMS sign-in is disabled for this Firebase project. In Firebase Console, open Authentication > Sign-in method, enable Phone, and add this website as an authorized domain.';
+            }
+            if (error.code === 'auth/invalid-phone-number') return 'Enter a valid phone number in international format, for example +27 82 123 4567.';
+            if (error.code === 'auth/too-many-requests') return 'Too many OTP requests. Wait a few minutes before trying again.';
+            if (error.code === 'auth/quota-exceeded') return 'Firebase SMS quota exceeded. Check the Authentication usage and billing settings.';
+            return 'Could not send SMS: ' + error.message;
+        }
+
+        async function sendPhoneOtp(phoneNumber) {
+            const normalizedPhone = normalizePhoneNumber(phoneNumber);
+            await signInWithPhoneNumber(auth, normalizedPhone, window.recaptchaVerifier)
+                .then((confirmationResult) => {
+                    window.confirmationResult = confirmationResult;
+                    document.getElementById('phone-section').classList.add('hidden');
+                    document.getElementById('otp-section').classList.remove('hidden');
+                    startOtpResendCooldown(normalizedPhone);
+                    alert('OTP sent to your phone!');
+                });
+        }
+
         // 2. Handle Sending the OTP
         document.getElementById('sendOtpBtn').addEventListener('click', () => {
-            const phoneNumber = document.getElementById('phoneNumber').value.trim();
+            const phoneNumber = normalizePhoneNumber(document.getElementById('phoneNumber').value);
 
-            // Phone numbers must include the country code (+27)
-            if (!phoneNumber.startsWith('+')) {
-                alert("Please include your country code (e.g., +27)");
+            if (!phoneNumber || phoneNumber.length < 8) {
+                alert('Please include the country code (e.g., +27 82 123 4567).');
                 return;
             }
 
-            const appVerifier = window.recaptchaVerifier;
-
-            signInWithPhoneNumber(auth, phoneNumber, appVerifier)
-                .then((confirmationResult) => {
-                    // SMS sent successfully
-                    window.confirmationResult = confirmationResult;
-                    
-                    // Hide phone input, show OTP input
-                    document.getElementById('phone-section').classList.add('hidden');
-                    document.getElementById('otp-section').classList.remove('hidden');
-                    
-                    alert("OTP sent to your phone!");
-                }).catch((error) => {
-                    console.error("SMS not sent", error);
-                    alert("Error sending SMS: " + error.message);
+            sendPhoneOtp(phoneNumber).catch((error) => {
+                    console.error('SMS not sent', error);
+                    alert(getPhoneOtpError(error));
                     // Reset reCAPTCHA so they can try again
                     window.recaptchaVerifier.render().then(function(widgetId) {
                         grecaptcha.reset(widgetId);
                     });
                 });
+        });
+
+        document.getElementById('resendOtpBtn').addEventListener('click', async () => {
+            const resendButton = document.getElementById('resendOtpBtn');
+            if (resendButton.disabled) return;
+            const phoneNumber = document.getElementById('phoneNumber').value.trim();
+            resendButton.disabled = true;
+            resendButton.textContent = 'Sending...';
+            try {
+                await sendPhoneOtp(phoneNumber);
+            } catch (error) {
+                console.error('OTP resend failed', error);
+                resendButton.disabled = false;
+                resendButton.textContent = 'Resend OTP';
+                alert(getPhoneOtpError(error));
+            }
         });
 
         // 3. Handle Verifying the OTP

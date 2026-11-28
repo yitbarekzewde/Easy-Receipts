@@ -92,7 +92,7 @@
                         
                 </ul>
             </div>
-            <div class="easy-receipt-title">Easy Receipt</div>
+            <div class="easy-receipt-title"><img src="easy-receipt-logo.svg" alt="">Easy Receipt</div>
             <div class="profile-container" onclick="openProfileModal()">
                 <span id="user-display-name">Guest Cashier</span>
                 <div class="avatar-wrapper" id="nav-avatar-wrapper">
@@ -107,9 +107,14 @@
         <div class="panel">
             <h2 class="section-heading">Stock Importer</h2>
             <h4 class="paragraph-small">Paste your stock list below, one item per line, and click "Process & Add" to add them to the cart. 👇</h4>
-            <textarea id="bulkData" placeholder="Huletts 1kg 4&#10;Powder soap 500g 2&#10;Polony 2.5kg 1" rows="3" aria-label="Items to add, one item per line"></textarea>
+            <textarea id="bulkData" placeholder="Huletts 1kg 4&#10;Powder soap 500g 2&#10;Polony 2.5kg 1" rows="3" aria-label="Items to add, one item per line" oninput="cartManager.renderImportPreview()"></textarea>
             <div id="bulkItemSuggestions" class="bulk-item-suggestions hidden" role="listbox" aria-label="Item suggestions"></div>
-            <button class="btn-import" onclick="cartManager.importItems()">Process & Add</button>
+            <div id="bulkImportPreview" class="bulk-import-preview hidden" aria-live="polite"></div>
+            <div class="import-action-row">
+                <button class="btn-import" onclick="cartManager.importItems()">Process & Add</button>
+                <button type="button" class="btn-secondary" onclick="window.copyCurrentOrder()" title="Copy order items and quantities"><i class="fas fa-copy" aria-hidden="true"></i> Copy Order</button>
+                <button type="button" class="btn-share" onclick="window.shareCurrentOrder()" title="Share order items and quantities"><i class="fas fa-share-alt" aria-hidden="true"></i> Share Order</button>
+            </div>
             <div id="importStatus" class="status-message" aria-live="polite"></div>
 
             <div class="stock-fast-scan">
@@ -152,13 +157,19 @@
                     <label class="section-label">Online Paid</label>
                     <input type="number" id="online" placeholder="S2S or Card Paid Amount">
                 </div>
-                <div>
-                    <label class="section-label">Discount %</label>
-                    <input type="number" id="discount" value="0.00" placeholder="Discount %">
+                <div id="discountControl" class="receipt-adjustment-control">
+                    <label class="section-label">Discount</label>
+                    <button type="button" id="discountEditButton" class="receipt-adjustment-edit" onclick="cartManager.editAdjustment('discount')" aria-label="Edit discount percentage">
+                        <span id="discountEditValue">0.00%</span><i class="fas fa-pencil-alt" aria-hidden="true"></i>
+                    </button>
+                    <input type="hidden" id="discount" value="0.00">
                 </div>
-                <div>
-                    <label class="section-label">Tax %</label>
-                    <input type="number" id="tax" value="0.00" placeholder="Tax %">
+                <div id="taxControl" class="receipt-adjustment-control">
+                    <label class="section-label">Tax</label>
+                    <button type="button" id="taxEditButton" class="receipt-adjustment-edit" onclick="cartManager.editAdjustment('tax')" aria-label="Edit tax percentage">
+                        <span id="taxEditValue">0.00%</span><i class="fas fa-pencil-alt" aria-hidden="true"></i>
+                    </button>
+                    <input type="hidden" id="tax" value="0.00">
                 </div>
             </div>
 
@@ -174,8 +185,8 @@
             </div>
 
             <div class="flex-gap-10 mt-20">
-                <button class="btn-share" onclick="window.openShareOptions()"><i class="fas fa-share-alt"></i> Share
-                    to WhatsApp</button>
+                <button class="btn-primary" onclick="window.openShareOptions()"><i class="fas fa-share-alt"></i> Share
+                    Receipt</button>
                 <button class="btn-primary" onclick="window.printReceiptOnly()"><i class="fas fa-print"></i> Print
                     Receipt</button>
                 <button class="btn-danger" onclick="cartManager.handleClearCart()">Clear Cart</button>
@@ -409,7 +420,22 @@
                         <div>
                             <label class="small-label" for="settingDefaultTax">Default tax (%)</label>
                             <input type="number" id="settingDefaultTax" min="0" max="100" step="0.01" inputmode="decimal">
-                            <span class="account-field-hint">Prefills the tax field when the app starts; it won't change a receipt already being edited.</span>
+                            <span class="account-field-hint">Used for new receipts; it won't change a receipt already being edited.</span>
+                        </div>
+                        <div>
+                            <label class="small-label" for="settingDefaultDiscount">Default discount (%)</label>
+                            <input type="number" id="settingDefaultDiscount" min="0" max="100" step="0.01" inputmode="decimal">
+                            <span class="account-field-hint">Used for new receipts; it won't change a receipt already being edited.</span>
+                        </div>
+                        <div class="account-setting-toggle">
+                            <label class="small-label" for="settingEnableTax">Tax button</label>
+                            <label class="account-toggle-control"><input type="checkbox" id="settingEnableTax"><span>Enable tax</span></label>
+                            <span class="account-field-hint">Turn tax on or off on the receipt page.</span>
+                        </div>
+                        <div class="account-setting-toggle">
+                            <label class="small-label" for="settingEnableDiscount">Discount button</label>
+                            <label class="account-toggle-control"><input type="checkbox" id="settingEnableDiscount"><span>Enable discount</span></label>
+                            <span class="account-field-hint">Turn discount on or off on the receipt page.</span>
                         </div>
                         <div>
                             <label class="small-label" for="settingStorageMode">Business data storage</label>
@@ -472,6 +498,9 @@
                             <label class="small-label" for="regVerificationCode">Email verification code</label>
                             <input type="text" id="regVerificationCode" inputmode="numeric" autocomplete="one-time-code"
                                 pattern="[0-9]{6}" maxlength="6" placeholder="Enter the 6-digit code" disabled>
+                            <div class="manual-profile-resend-row">
+                                <button type="button" id="resendManualProfileOtp" class="btn-secondary" onclick="authManager.resendManualProfileOTP()" disabled>Resend code</button>
+                            </div>
                             <button type="button" class="btn-secondary" onclick="authManager.changeManualProfileDetails()">Change name or email</button>
                         </div>
                         <p id="manualProfileVerificationStatus" class="account-status" role="status" aria-live="polite"></p>
@@ -522,10 +551,18 @@
                 <div id="savedReceiptView"></div>
             </div>
             <div id="view-ordering" class="view-panel">
-                <h3 class="modal-heading"><i class="fas fa-cart-plus"></i> Ordering</h3>
+                <div class="ordering-heading-row">
+                    <h3 class="modal-heading"><i class="fas fa-cart-plus"></i> Ordering</h3>
+                    <button type="button" class="ordering-fullscreen-toggle" onclick="window.toggleOrderingFullscreen()" aria-label="Expand ordering" title="Expand ordering" aria-pressed="false"><i class="fas fa-expand" aria-hidden="true"></i></button>
+                </div>
                 <div class="ordering-search">
                     <input type="search" id="orderingSearchInput" placeholder="Search items" aria-label="Search ordering items">
                     <button type="button" class="btn-primary" onclick="searchOrderingItems()"><i class="fas fa-search"></i> Search</button>
+                </div>
+                <div id="orderingSelectionActions" class="ordering-selection-actions" hidden>
+                    <span id="orderingSelectionCount" aria-live="polite">0 selected</span>
+                    <button type="button" class="btn-secondary" onclick="window.copySelectedOrderingItems()"><i class="fas fa-copy" aria-hidden="true"></i> Copy</button>
+                    <button type="button" class="btn-share" onclick="window.shareSelectedOrderingItems()"><i class="fas fa-share-alt" aria-hidden="true"></i> Share</button>
                 </div>
                 <div id="orderingItems" class="ordering-items"></div>
                 <button type="button" class="btn-save ordering-done-button" onclick="finishOrdering()"><i class="fas fa-check"></i> Done</button>
@@ -834,7 +871,7 @@
         <h3 class="modal-heading"><i class="fas fa-share-alt"></i> Share Receipt</h3>
         <p class="paragraph-small">Choose how you want to share the receipt:</p>
         <div class="flex-gap-10 mt-10">
-            <button class="btn-share" onclick="shareReceiptAction(); closeShareOptions()"><i class="fab fa-whatsapp"></i> Share to WhatsApp</button>
+            <button class="btn-primary" onclick="shareReceiptNative(); closeShareOptions()"><i class="fas fa-share-alt"></i> Share Receipt</button>
             <button class="btn-primary" onclick="openReceiptEmail(); closeShareOptions()"><i class="fas fa-envelope"></i> Send via Email</button>
             <button class="btn-primary" onclick="shareReceiptPng(); closeShareOptions()"><i class="fas fa-image"></i> Share Original PNG</button>
             <button class="btn-primary" onclick="shareReceiptPdf(); closeShareOptions()"><i class="fas fa-file-pdf"></i> Share as PDF</button>
@@ -848,7 +885,6 @@
         <div class="devloper-contact">
             <h3 class="devloper-heading" style="display: flex;">Developer</h3>
             <a href="developer-contact.html" target="_blank" rel="noopener" title="Contact Developer" class="followus-link">Contact Developer</a>
-
         </div>
         <div class="followus-links">
             <h1 class="followus-heading" style="display: flex;">Follow Us</h1>

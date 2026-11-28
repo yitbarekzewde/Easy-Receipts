@@ -58,7 +58,16 @@
         .footage-caption small { color:#d5e4db; font-size:10px; }
         .contact-section { display:grid; grid-template-columns:minmax(250px,.8fr) minmax(0,1.2fr); gap:25px; padding:30px 0 0; border-top:1px solid var(--line); }
         .developer-panel { display:flex; align-items:flex-start; gap:16px; }
-        .developer-photo { flex:0 0 94px; width:94px; height:112px; object-fit:cover; object-position:center 28%; border:1px solid var(--line); border-radius:7px; background:#e2e9e4; }
+        .developer-photo-link { flex:0 0 94px; display:block; border-radius:7px; line-height:0; }
+        .developer-photo { display:block; width:94px; height:112px; object-fit:cover; object-position:center 28%; border:1px solid var(--line); border-radius:7px; background:#e2e9e4; transition:transform .15s,border-color .15s; }
+        .developer-photo-link:hover .developer-photo { transform:scale(1.04); border-color:#99b8a4; }
+        .developer-photo-link:focus-visible { outline:2px solid var(--green); outline-offset:3px; }
+        .developer-photo-dialog { width:min(92vw,900px); max-width:none; max-height:90vh; padding:16px; border:0; border-radius:9px; background:#fff; box-shadow:0 18px 60px rgba(0,0,0,.35); }
+        .developer-photo-dialog::backdrop { background:rgba(8,20,15,.82); }
+        .developer-photo-viewer { display:grid; justify-items:center; gap:12px; max-height:calc(90vh - 32px); }
+        .developer-photo-back { justify-self:start; min-height:38px; display:inline-flex; align-items:center; gap:8px; padding:0 13px; border:0; border-radius:5px; background:var(--forest); color:#fff; font-weight:700; cursor:pointer; }
+        .developer-photo-back:hover { background:var(--green); }
+        .developer-photo-full { display:block; max-width:100%; max-height:calc(90vh - 100px); object-fit:contain; }
         .developer-panel h2 { margin:0 0 5px; font-size:18px; }
         .developer-panel p { margin:0 0 13px; color:var(--muted); font-size:11px; line-height:1.6; }
         .contact-links { display:grid; gap:8px; }
@@ -101,7 +110,8 @@
             .footage-link img { height:250px; }
             .footage-caption { align-items:flex-start; flex-direction:column; gap:4px; }
             .developer-panel { gap:12px; }
-            .developer-photo { flex-basis:80px; width:80px; height:100px; }
+            .developer-photo-link { flex-basis:80px; }
+            .developer-photo { width:80px; height:100px; }
             .contact-form { grid-template-columns:1fr; }
             .contact-form label.full { grid-column:auto; }
             .site-footer { flex-direction:column; }
@@ -165,7 +175,9 @@
 
             <section class="contact-section" id="contact" aria-labelledby="contactTitle">
                 <div class="developer-panel">
-                    <img class="developer-photo" src="YitbarekZewde.jpg" alt="Portrait of developer Yitbarek Zewde">
+                    <a class="developer-photo-link" href="YitbarekZewde.png" aria-label="View the full-size portrait of developer Yitbarek Zewde" title="View full-size portrait">
+                        <img class="developer-photo" src="YitbarekZewde.png" alt="Portrait of developer Yitbarek Zewde">
+                    </a>
                     <div>
                         <p class="eyebrow">DEVELOPER</p>
                         <h2 id="contactTitle">Yitbarek Zewde</h2>
@@ -196,6 +208,12 @@
                 </div>
             </section>
         </div>
+        <dialog id="developerPhotoDialog" class="developer-photo-dialog" aria-label="Full-size developer portrait">
+            <div class="developer-photo-viewer">
+                <button id="closeDeveloperPhoto" class="developer-photo-back" type="button"><i class="fas fa-arrow-left" aria-hidden="true"></i> Back</button>
+                <img class="developer-photo-full" src="YitbarekZewde.png" alt="Full-size portrait of developer Yitbarek Zewde">
+            </div>
+        </dialog>
     </main>
 
     <footer class="site-footer"><span>© 2026 Easy Receipt</span><a href="../index.html">Return to Easy Receipt</a><span>Built by Yitbarek Zewde</span></footer>
@@ -204,6 +222,22 @@
         const form = document.getElementById('developerContactForm');
         const sendButton = document.getElementById('sendEmailBtn');
         const status = document.getElementById('contactStatus');
+        const photoLink = document.querySelector('.developer-photo-link');
+        const photoDialog = document.getElementById('developerPhotoDialog');
+        const closePhotoButton = document.getElementById('closeDeveloperPhoto');
+
+        photoLink.addEventListener('click', event => {
+            event.preventDefault();
+            if (typeof photoDialog.showModal !== 'function') {
+                window.open(photoLink.href, '_blank', 'noopener,noreferrer');
+                return;
+            }
+            photoDialog.showModal();
+        });
+        closePhotoButton.addEventListener('click', () => photoDialog.close());
+        photoDialog.addEventListener('click', event => {
+            if (event.target === photoDialog) photoDialog.close();
+        });
 
         form.addEventListener('submit', async event => {
             event.preventDefault();

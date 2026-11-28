@@ -33,6 +33,7 @@ for (const file of ['main.js', path.join('public', 'main.js')]) {
         };
         const body = { appendChild(element) { element.parentElement = body; } };
         const context = vm.createContext({
+            findSameDayDuplicateReceipt: () => null,
             document: {
                 getElementById: id => elements[id] || null,
                 body,
