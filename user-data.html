@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My account data | Easy Receipt</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
+<style>
+:root{--ink:#17212b;--muted:#64748b;--line:#e2e8f0;--surface:#fff;--bg:#f4f7f6;--primary:#f97316;--green:#16a34a;--blue:#2563eb;--red:#dc2626;--shadow:0 10px 30px rgba(15,23,42,.07)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}button,input,select{font:inherit}
+.topbar{background:linear-gradient(110deg,#f97316,#facc15,#22c55e);color:#fff;padding:22px max(20px,calc((100% - 1180px)/2));display:flex;align-items:center;justify-content:space-between;gap:16px}.topbar h1{margin:0;font-size:23px}.topbar p{margin:3px 0 0;opacity:.9}.topbar a{color:#fff;text-decoration:none;background:#0002;border-radius:8px;padding:9px 13px;font-weight:650;white-space:nowrap}
+.page{max-width:1180px;margin:0 auto;padding:24px 20px 50px}.profile{display:flex;align-items:center;gap:17px;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:18px 20px;box-shadow:var(--shadow);margin-bottom:20px}.avatar{height:68px;width:68px;border-radius:50%;display:grid;place-items:center;overflow:hidden;background:#fff3e8;border:3px solid #fed7aa;color:var(--primary);font-size:29px;flex:none}.avatar img{display:none;width:100%;height:100%;object-fit:cover}.avatar img.loaded{display:block}.avatar img.loaded+i{display:none}.profile h2{margin:0 0 3px;font-size:21px}.profile p{margin:0;color:var(--muted)}.profile-actions{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.button{border:0;border-radius:8px;padding:9px 13px;cursor:pointer;font-weight:650;background:#eef2f7;color:var(--ink)}.button.primary{background:var(--primary);color:#fff}.button:hover{filter:brightness(.96)}.button i{margin-right:5px}
+.stats{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;margin-bottom:20px}.stat{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:15px 14px;box-shadow:var(--shadow)}.stat strong{display:block;font-size:24px}.stat span{color:var(--muted);font-size:12px}
+.tabs{display:flex;gap:7px;overflow:auto;margin-bottom:18px}.tab{border:1px solid var(--line);background:var(--surface);color:var(--muted);border-radius:9px;padding:10px 14px;cursor:pointer;white-space:nowrap}.tab.active{background:var(--ink);border-color:var(--ink);color:#fff}.section{display:none}.section.active{display:block}.card{background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);margin-bottom:18px;overflow:hidden}.card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:17px 19px;border-bottom:1px solid var(--line)}.card-head h2{font-size:17px;margin:0}.card-head p{margin:3px 0 0;color:var(--muted);font-size:12px}.tools{display:flex;gap:8px;flex-wrap:wrap;padding:13px 18px;border-bottom:1px solid var(--line)}.tools input,.tools select{border:1px solid #cbd5e1;border-radius:8px;padding:9px 11px;background:#fff}.tools input{min-width:220px;flex:1}
+.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;min-width:650px}th,td{text-align:left;padding:12px 16px;border-bottom:1px solid #edf1f3;vertical-align:top}th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);background:#f8fafc}tr:last-child td{border-bottom:0}tbody tr:hover{background:#fffaf5}.money{font-variant-numeric:tabular-nums;font-weight:700}.muted{color:var(--muted);font-size:12px}.badge{display:inline-block;border-radius:20px;padding:3px 8px;font-size:11px;font-weight:700;background:#e8f5ed;color:#15803d}.badge.blue{background:#e8efff;color:#1d4ed8}.badge.gray{background:#eef2f7;color:#475569}.badge.red{background:#fee2e2;color:#b91c1c}.empty{padding:38px 20px;text-align:center;color:var(--muted)}.empty i{display:block;font-size:25px;margin-bottom:8px;color:#cbd5e1}
+.customer-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:13px;padding:17px}.customer{border:1px solid var(--line);border-radius:10px;padding:14px}.customer h3{margin:0 0 5px;font-size:15px}.customer p{margin:3px 0;color:var(--muted);font-size:12px}.customer b{color:var(--ink)}
+.activity{list-style:none;padding:0;margin:0}.activity li{display:flex;gap:12px;padding:13px 18px;border-bottom:1px solid #edf1f3}.activity li:last-child{border:0}.activity i{color:var(--primary);margin-top:3px;width:16px;text-align:center}.activity .detail{flex:1}.activity time{color:var(--muted);font-size:12px;white-space:nowrap}
+.notice{margin:0 0 18px;border-radius:10px;padding:11px 14px;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412}.modal{display:none;position:fixed;inset:0;background:#0f172a99;z-index:5;padding:20px;align-items:center;justify-content:center}.modal.open{display:flex}.modal-box{background:#fff;border-radius:14px;max-width:620px;width:100%;max-height:85vh;overflow:auto;padding:21px;position:relative}.modal-box h2{margin:0 35px 15px 0}.close{position:absolute;right:17px;top:14px;border:0;background:none;font-size:22px;color:var(--muted);cursor:pointer}.detail-row{display:flex;justify-content:space-between;gap:15px;padding:9px 0;border-bottom:1px dashed var(--line)}.detail-row b{color:var(--muted);font-weight:600}.items{margin:13px 0;padding-left:18px}
+@media(max-width:850px){.stats{grid-template-columns:repeat(3,1fr)}}@media(max-width:600px){.topbar{align-items:flex-start;flex-direction:column}.page{padding:16px 12px}.profile{align-items:flex-start;flex-wrap:wrap}.profile-actions{margin-left:0}.stats{grid-template-columns:repeat(2,1fr)}.stat strong{font-size:20px}.card-head{align-items:flex-start;flex-direction:column}}
+</style>
+</head>
+<body>
+<header class="topbar"><div><h1><i class="fa-solid fa-folder-open"></i> My account data</h1><p>Your receipts, customers, drafts and account activity in one place.</p></div><a href="index.html"><i class="fa-solid fa-arrow-left"></i> Back to app</a></header>
+<main class="page">
+  <div id="notice" class="notice" hidden></div>
+  <section class="profile">
+    <div class="avatar"><img id="avatar" alt="Profile photo"><i class="fa-solid fa-user"></i></div>
+    <div><h2 id="ownerName">Account owner</h2><p id="ownerMeta">No profile information saved on this device.</p><p class="muted" id="syncMeta"></p></div>
+    <div class="profile-actions"><button class="button" id="refresh"><i class="fa-solid fa-rotate"></i>Refresh</button><button class="button primary" id="export"><i class="fa-solid fa-download"></i>Export all data</button></div>
+  </section>
+  <section class="stats" id="stats"></section>
+  <nav class="tabs" aria-label="Account data sections">
+    <button class="tab active" data-tab="receipts"><i class="fa-solid fa-receipt"></i> Finished receipts</button>
+    <button class="tab" data-tab="customers"><i class="fa-solid fa-users"></i> Customers</button>
+    <button class="tab" data-tab="drafts"><i class="fa-solid fa-file-pen"></i> Drafts</button>
+    <button class="tab" data-tab="recycle"><i class="fa-solid fa-trash-can"></i> Recycle bin</button>
+    <button class="tab" data-tab="shared"><i class="fa-solid fa-share-nodes"></i> Shared</button>
+    <button class="tab" data-tab="activity"><i class="fa-solid fa-clock-rotate-left"></i> Activity</button>
+  </nav>
+  <section class="section active" id="receipts"><div class="card"><div class="card-head"><div><h2>Finished receipts</h2><p>Original saved receipts and their customer, store and payment details.</p></div></div><div class="tools"><input data-filter="receipts" placeholder="Search reference, customer or store"><select id="receiptSort"><option value="new">Newest first</option><option value="old">Oldest first</option><option value="high">Highest total</option></select></div><div class="table-wrap"><table><thead><tr><th>Receipt</th><th>Customer / store</th><th>Date</th><th>Items</th><th>Total</th><th></th></tr></thead><tbody id="receiptRows"></tbody></table><div class="empty" id="receiptEmpty" hidden><i class="fa-solid fa-receipt"></i>No finished receipts found.</div></div></div></section>
+  <section class="section" id="customers"><div class="card"><div class="card-head"><div><h2>Customer accounts &amp; transaction history</h2><p>Every saved customer profile, balance and receipt history.</p></div></div><div class="tools"><input data-filter="customers" placeholder="Search customers or contact details"></div><div class="customer-grid" id="customerRows"></div><div class="empty" id="customerEmpty" hidden><i class="fa-solid fa-users"></i>No customer profiles found.</div></div></section>
+  <section class="section" id="drafts"><div class="card"><div class="card-head"><div><h2>Saved drafts</h2><p>Unfinished or saved working copies that can be continued in the app.</p></div></div><div class="table-wrap"><table><thead><tr><th>Customer / store</th><th>Saved</th><th>Items</th><th>Payment</th><th>Status</th></tr></thead><tbody id="draftRows"></tbody></table><div class="empty" id="draftEmpty" hidden><i class="fa-solid fa-file-pen"></i>No saved drafts found.</div></div></div></section>
+  <section class="section" id="recycle"><div class="card"><div class="card-head"><div><h2>Recycle bin</h2><p>Deleted drafts retained by the app for recovery or review.</p></div></div><div class="table-wrap"><table><thead><tr><th>Customer / store</th><th>Deleted or saved</th><th>Items</th><th>Total</th></tr></thead><tbody id="recycleRows"></tbody></table><div class="empty" id="recycleEmpty" hidden><i class="fa-solid fa-trash-can"></i>The recycle bin is empty.</div></div></div></section>
+  <section class="section" id="shared"><div class="card"><div class="card-head"><div><h2>Shared receipts</h2><p>Receipt links, channels and sharing events recorded for this account.</p></div></div><div class="table-wrap"><table><thead><tr><th>Receipt</th><th>Customer / store</th><th>Channel</th><th>Shared</th></tr></thead><tbody id="sharedRows"></tbody></table><div class="empty" id="sharedEmpty" hidden><i class="fa-solid fa-share-nodes"></i>No shared receipt activity found.</div></div></div></section>
+  <section class="section" id="activity"><div class="card"><div class="card-head"><div><h2>Account activity</h2><p>Sign-ins, receipt actions and changes captured by Easy Receipt.</p></div></div><div class="tools"><select id="activityFilter"><option value="all">All activity</option><option value="Receipt">Receipt activity</option><option value="Logged">Sign-ins</option><option value="Data">Data changes</option></select></div><ul class="activity" id="activityRows"></ul><div class="empty" id="activityEmpty" hidden><i class="fa-solid fa-clock-rotate-left"></i>No activity recorded yet.</div></div></section>
+</main>
+<div class="modal" id="receiptModal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><div class="modal-box"><button class="close" id="closeModal" aria-label="Close">&times;</button><h2 id="modalTitle">Receipt details</h2><div id="modalBody"></div></div></div>
+<script>
+(() => {
+  "use strict";
+  const keys = ["p3_pos_snapshots","p3_pos_drafts","p3_pos_deleted_drafts","p3_saved_customers","activityLog","p3_user_profile","currentUser","p3_app_settings"];
+  const $ = id => document.getElementById(id);
+  const read = (key, fallback) => { try { const value = JSON.parse(localStorage.getItem(key)); return value == null ? fallback : value; } catch (error) { console.warn("Could not read " + key, error); return fallback; } };
+  const list = key => { const value = read(key, []); return Array.isArray(value) ? value : []; };
+  const esc = value => String(value == null ? "" : value).replace(/[&<>"']/g, char => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[char]));
+  const date = value => { const parsed = new Date(value); return Number.isNaN(parsed.getTime()) ? (value || "—") : parsed.toLocaleString([], { dateStyle:"medium", timeStyle:"short" }); };
+  const money = value => `R ${(Number(value) || 0).toFixed(2)}`;
+  const items = row => row.cart || row.cartSnapshot || [];
+  const total = row => Number(row.total) || items(row).reduce((sum, item) => sum + (Number(item.price)||0) * (Number(item.qty)||0), 0);
+  const paid = row => Number(row.paid || 0) + Number(row.online || 0);
+  let data;
+  function load() {
+    data = { receipts:list("p3_pos_snapshots"), drafts:list("p3_pos_drafts"), deleted:list("p3_pos_deleted_drafts"), customers:list("p3_saved_customers"), activity:list("activityLog"), profile:read("p3_user_profile",{}), user:read("currentUser",{}), settings:read("p3_app_settings",{}) };
+    renderProfile(); renderStats(); renderReceipts(); renderCustomers(); renderDrafts(); renderDeleted(); renderShared(); renderActivity();
+  }
+  function identityMatches(entry) {
+    const profile=data.profile||{}, user=data.user||{}, ids=[profile.email,user.email,profile.name,user.name,user.username,profile.uid,user.uid].filter(Boolean).map(String).map(v=>v.toLowerCase());
+    if (!ids.length) return true;
+    const entryIds=[entry.email,entry.username,entry.userId].filter(Boolean).map(String).map(v=>v.toLowerCase());
+    return !entryIds.length || entryIds.some(v=>ids.includes(v));
+  }
+  function renderProfile() {
+    const p=data.profile||{}, u=data.user||{}, name=p.name||u.name||u.username||u.email||"Account owner", email=p.email||u.email||"";
+    $("ownerName").textContent=name; $("ownerMeta").textContent=[email,p.businessName,p.phone].filter(Boolean).join(" · ") || "No profile information saved on this device.";
+    $("syncMeta").textContent=data.settings.storageMode==="local" ? "Storage: this device only" : "Storage: cloud sync enabled when signed in";
+    const image=p.picture||p.photoURL||u.picture||u.photoURL; if(image){$("avatar").src=image;$("avatar").classList.add("loaded");}
+  }
+  function renderStats() {
+    const shared=data.activity.filter(e=>identityMatches(e)&&String(e.action||"").toLowerCase().includes("shared")).length;
+    const amount=data.receipts.reduce((sum,r)=>sum+total(r),0);
+    $("stats").innerHTML=[["fa-receipt",data.receipts.length,"Finished receipts"],["fa-users",data.customers.length,"Customer profiles"],["fa-file-pen",data.drafts.length,"Saved drafts"],["fa-trash-can",data.deleted.length,"Recycled drafts"],["fa-share-nodes",shared,"Shared events"],["fa-coins",money(amount),"Receipt total"]].map(x=>`<div class="stat"><strong><i class="fa-solid ${x[0]}" style="font-size:14px;color:var(--primary)"></i> ${esc(x[1])}</strong><span>${x[2]}</span></div>`).join("");
+  }
+  function matches(row, query) { return !query || [row.receiptRef,row.id,row.client,row.store,row.name,row.email,row.phone].some(v=>String(v||"").toLowerCase().includes(query)); }
+  function renderReceipts() {
+    let rows=[...data.receipts]; const query=($("[data-filter='receipts']")?.value||"").trim().toLowerCase(), sort=$("receiptSort").value;
+    rows=rows.filter(r=>matches(r,query)).sort((a,b)=>sort==="high"?total(b)-total(a):sort==="old"?Number(a.id||0)-Number(b.id||0):Number(b.id||0)-Number(a.id||0));
+    $("receiptRows").innerHTML=rows.map((r,i)=>`<tr><td><b>${esc(r.receiptRef||r.id||"Receipt")}</b><br><span class="muted">${r.shareUrl?"Published link available":"Saved locally"}</span></td><td><b>${esc(r.client||"Walk-in customer")}</b><br><span class="muted">${esc(r.store||"No store")}</span></td><td>${esc(date(r.timestamp||r.id))}</td><td>${items(r).length}</td><td class="money">${money(total(r))}</td><td><button class="button" data-receipt="${i}">View</button></td></tr>`).join("");
+    $("receiptEmpty").hidden=rows.length>0; $("receiptRows").querySelectorAll("[data-receipt]").forEach((button)=>button.addEventListener("click",()=>showReceipt(rows[Number(button.dataset.receipt)])));
+  }
+  function renderCustomers() {
+    const query=($("[data-filter='customers']")?.value||"").trim().toLowerCase();
+    const receipts=data.receipts, rows=data.customers.filter(c=>matches(c,query));
+    $("customerRows").innerHTML=rows.map(c=>{const history=Array.isArray(c.history)?c.history:receipts.filter(r=>String(r.client||"").toLowerCase()===String(c.name||"").toLowerCase());const spent=history.reduce((s,r)=>s+total(r),0);return `<article class="customer"><h3>${esc(c.name||"Unnamed customer")}</h3><p>${esc(c.email||c.phone||"No contact details")}</p><p><b>${history.length}</b> transaction${history.length===1?"":"s"} · <b>${money(spent)}</b> recorded</p><p>Balance: <b>${money(c.balance||c.totalDue||0)}</b></p></article>`;}).join(""); $("customerEmpty").hidden=rows.length>0;
+  }
+  function simpleRows(rows, target, emptyId, recycle) {
+    $(target).innerHTML=rows.map(r=>`<tr><td><b>${esc(r.client||"Walk-in customer")}</b><br><span class="muted">${esc(r.store||"No store")}</span></td><td>${esc(date(r.deletedAt||r.timestamp||r.id))}</td><td>${items(r).length}</td><td class="money">${money(total(r))}</td>${recycle?"":"<td><span class='badge blue'>Saved draft</span></td>"}</tr>`).join(""); $(emptyId).hidden=rows.length>0;
+  }
+  function renderDrafts(){simpleRows(data.drafts,"draftRows","draftEmpty",false)}
+  function renderDeleted(){simpleRows(data.deleted,"recycleRows","recycleEmpty",true)}
+  function renderShared() {
+    const rows=data.activity.filter(e=>identityMatches(e)&&String(e.action||"").toLowerCase().includes("shared")).sort((a,b)=>new Date(b.timestamp)-new Date(a.timestamp));
+    $("sharedRows").innerHTML=rows.map(r=>{const info=r.receipt||{};return `<tr><td><b>${esc(info.ref||r.detail||"Receipt")}</b><br><span class="muted">${esc(info.client||"")}</span></td><td>${esc(info.store||"—")}</td><td><span class="badge">${esc(info.channel||"Shared")}</span></td><td>${esc(date(r.timestamp))}</td></tr>`}).join(""); $("sharedEmpty").hidden=rows.length>0;
+  }
+  function renderActivity() {
+    const filter=$("activityFilter").value, rows=data.activity.filter(identityMatches).filter(e=>filter==="all"||String(e.action||"").includes(filter)).sort((a,b)=>new Date(b.timestamp)-new Date(a.timestamp)).slice(0,200);
+    $("activityRows").innerHTML=rows.map(e=>`<li><i class="fa-solid ${String(e.action||"").includes("Receipt")?"fa-receipt":String(e.action||"").includes("Login")?"fa-right-to-bracket":"fa-circle-info"}"></i><div class="detail"><b>${esc(e.action||"Activity")}</b><br>${esc(e.detail||"")}${e.page?`<span class="muted"> · ${esc(e.page)}</span>`:""}</div><time>${esc(date(e.timestamp))}</time></li>`).join(""); $("activityEmpty").hidden=rows.length>0;
+  }
+  function showReceipt(r) {
+    $("modalTitle").textContent=`Receipt ${r.receiptRef||r.id||""}`; $("modalBody").innerHTML=`<div class="detail-row"><b>Customer</b><span>${esc(r.client||"Walk-in customer")}</span></div><div class="detail-row"><b>Store</b><span>${esc(r.store||"—")}</span></div><div class="detail-row"><b>Created</b><span>${esc(date(r.timestamp||r.id))}</span></div><div class="detail-row"><b>Payment</b><span>${money(paid(r))}</span></div><div class="detail-row"><b>Total</b><strong>${money(total(r))}</strong></div><h3>Items</h3><ul class="items">${items(r).map(i=>`<li>${esc(i.name||"Item")} × ${Number(i.qty)||0} — ${money((Number(i.price)||0)*(Number(i.qty)||0))}</li>`).join("")||"<li>No item detail saved.</li>"}</ul>${r.shareUrl?`<a class="button primary" href="${esc(r.shareUrl)}" target="_blank" rel="noopener">Open shared receipt</a>`:""}`; $("receiptModal").classList.add("open");
+  }
+  function exportData() { const output=Object.fromEntries(keys.map(key=>[key,localStorage.getItem(key)])); const blob=new Blob([JSON.stringify({exportedAt:new Date().toISOString(),data:output},null,2)],{type:"application/json"}), link=document.createElement("a"); link.href=URL.createObjectURL(blob); link.download=`easy-receipt-account-${new Date().toISOString().slice(0,10)}.json`; link.click(); URL.revokeObjectURL(link.href); }
+  document.querySelectorAll(".tab").forEach(tab=>tab.addEventListener("click",()=>{document.querySelectorAll(".tab").forEach(t=>t.classList.remove("active"));document.querySelectorAll(".section").forEach(s=>s.classList.remove("active"));tab.classList.add("active");$(tab.dataset.tab).classList.add("active")}));
+  document.querySelectorAll("[data-filter]").forEach(input=>input.addEventListener("input",()=>input.dataset.filter==="receipts"?renderReceipts():renderCustomers())); $("receiptSort").addEventListener("change",renderReceipts); $("activityFilter").addEventListener("change",renderActivity); $("refresh").addEventListener("click",load); $("export").addEventListener("click",exportData); $("closeModal").addEventListener("click",()=>$("receiptModal").classList.remove("open")); $("receiptModal").addEventListener("click",e=>{if(e.target===$("receiptModal"))$("receiptModal").classList.remove("open")});
+  load();
+})();
+</script>
+</body>
+</html>
