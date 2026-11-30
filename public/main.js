@@ -3421,6 +3421,8 @@ function escapeDraftHtml(value) {
 }
 
 const draftSelection = { active: new Set(), deleted: new Set() };
+const draftSelectionMode = { active: false, deleted: false };
+const draftListExpanded = { active: false, deleted: false };
 
 function updateDraftSelectionControls() {
     ['draftsList', 'draftView'].forEach(id => {
@@ -3431,17 +3433,37 @@ function updateDraftSelectionControls() {
             items.forEach(item => { item.checked = draftSelection[type].has(item.value); });
             const selectAll = container.querySelector(`input[data-draft-select-all="${type}"]`);
             const button = container.querySelector(`button[data-draft-delete-selected="${type}"]`);
-            const count = items.filter(item => item.checked).length;
+            const key = type === 'active' ? 'p3_pos_drafts' : 'p3_pos_deleted_drafts';
+            const total = JSON.parse(localStorage.getItem(key) || '[]').length;
+            const count = draftSelection[type].size;
             if (selectAll) {
-                selectAll.checked = count > 0 && count === items.length;
-                selectAll.indeterminate = count > 0 && count < items.length;
+                selectAll.checked = count > 0 && count === total;
+                selectAll.indeterminate = count > 0 && count < total;
             }
             if (button) {
                 button.disabled = count === 0;
+                button.hidden = count === 0;
                 button.textContent = type === 'active' ? `Move selected to bin (${count})` : `Delete selected permanently (${count})`;
             }
         });
     });
+}
+
+function toggleDraftActions(type, button) {
+    const menu = button.parentElement.querySelector('.draft-more-menu');
+    menu.hidden = !menu.hidden;
+    button.setAttribute('aria-expanded', String(!menu.hidden));
+}
+
+function setDraftSelectionMode(type, enabled) {
+    draftSelectionMode[type] = enabled;
+    if (!enabled) draftSelection[type].clear();
+    loadDrafts();
+}
+
+function toggleDraftListExpanded(type) {
+    draftListExpanded[type] = !draftListExpanded[type];
+    loadDrafts();
 }
 
 function selectDraft(type, input) {
@@ -3451,10 +3473,11 @@ function selectDraft(type, input) {
 }
 
 function selectAllDrafts(type, input) {
-    const container = input.closest('#draftsList, #draftView');
-    container.querySelectorAll(`input[data-draft-selection="${type}"]`).forEach(item => {
-        if (input.checked) draftSelection[type].add(item.value);
-        else draftSelection[type].delete(item.value);
+    const key = type === 'active' ? 'p3_pos_drafts' : 'p3_pos_deleted_drafts';
+    const items = JSON.parse(localStorage.getItem(key) || '[]');
+    items.forEach(item => {
+        if (input.checked) draftSelection[type].add(String(item.id));
+        else draftSelection[type].delete(String(item.id));
     });
     updateDraftSelectionControls();
 }
@@ -3467,17 +3490,20 @@ function loadDrafts() {
         const available = new Set(items.map(item => String(item.id)));
         draftSelection[type].forEach(id => { if (!available.has(id)) draftSelection[type].delete(id); });
     });
-    const activeHtml = drafts.length ? drafts.map(d => {
+    const activeHtml = drafts.length ? (draftListExpanded.active ? drafts : drafts.slice(0, 5)).map(d => {
         const client = escapeDraftHtml(d.client || 'Guest');
-        return `<div class="draft-item"><label class="draft-select-item"><input type="checkbox" data-draft-selection="active" value="${escapeDraftHtml(d.id)}" onchange="selectDraft('active', this)" aria-label="Select draft for ${client}"><span><b>${client}</b> (${escapeDraftHtml(d.timestamp)})</span></label><div class="draft-actions"><button type="button" class="draft-action-button" onclick="restoreDraft(${d.id})" title="Load draft" aria-label="Load draft for ${client}"><i class="fas fa-folder-open action-icon-primary"></i></button><button type="button" class="draft-action-button" onclick="openView('statements', ${d.id})" title="View drafted receipt" aria-label="View drafted receipt for ${client}"><i class="fas fa-file-invoice-dollar action-icon-primary"></i></button><button type="button" class="draft-action-button" onclick="deleteDraft(${d.id})" title="Move draft to recycle bin" aria-label="Delete draft for ${client}"><i class="fas fa-trash action-icon-danger"></i></button></div></div>`;
+        const checkbox = draftSelectionMode.active ? `<input type="checkbox" data-draft-selection="active" value="${escapeDraftHtml(d.id)}" onchange="selectDraft('active', this)" aria-label="Select draft for ${client}">` : '';
+        return `<div class="draft-item${draftSelectionMode.active ? ' draft-item-selecting' : ''}" data-draft-type="active"><label class="draft-select-item">${checkbox}<span><b>${client}</b> (${escapeDraftHtml(d.timestamp)})</span></label><div class="draft-actions"><button type="button" class="draft-action-button" onclick="restoreDraft(${d.id})" title="Load draft" aria-label="Load draft for ${client}"><i class="fas fa-folder-open action-icon-primary"></i></button><button type="button" class="draft-action-button" onclick="openView('statements', ${d.id})" title="View drafted receipt" aria-label="View drafted receipt for ${client}"><i class="fas fa-file-invoice-dollar action-icon-primary"></i></button><button type="button" class="draft-action-button" onclick="deleteDraft(${d.id})" title="Move draft to recycle bin" aria-label="Delete draft for ${client}"><i class="fas fa-trash action-icon-danger"></i></button></div></div>`;
     }).join('') : '<p class="paragraph-small">No drafts available.</p>';
-    const deletedHtml = deletedDrafts.length ? deletedDrafts.map(d => {
+    const deletedHtml = deletedDrafts.length ? (draftListExpanded.deleted ? deletedDrafts : deletedDrafts.slice(0, 4)).map(d => {
         const client = escapeDraftHtml(d.client || 'Guest');
         const deletedAt = d.deletedAt ? escapeDraftHtml(new Date(d.deletedAt).toLocaleString()) : 'previously';
-        return `<div class="draft-item"><label class="draft-select-item"><input type="checkbox" data-draft-selection="deleted" value="${escapeDraftHtml(d.id)}" onchange="selectDraft('deleted', this)" aria-label="Select deleted draft for ${client}"><span><b>${client}</b> (${escapeDraftHtml(d.timestamp)})<br><small>Deleted ${deletedAt}</small></span></label><div class="draft-actions"><button type="button" class="draft-action-button" onclick="restoreDeletedDraft(${d.id})" title="Restore draft" aria-label="Restore draft for ${client}"><i class="fas fa-rotate-left action-icon-primary"></i></button><button type="button" class="draft-action-button" onclick="permanentlyDeleteDraft(${d.id})" title="Permanently delete draft" aria-label="Permanently delete draft for ${client}"><i class="fas fa-trash action-icon-danger"></i></button></div></div>`;
+        const checkbox = draftSelectionMode.deleted ? `<input type="checkbox" data-draft-selection="deleted" value="${escapeDraftHtml(d.id)}" onchange="selectDraft('deleted', this)" aria-label="Select deleted draft for ${client}">` : '';
+        return `<div class="draft-item${draftSelectionMode.deleted ? ' draft-item-selecting' : ''}" data-draft-type="deleted"><label class="draft-select-item">${checkbox}<span><b>${client}</b> (${escapeDraftHtml(d.timestamp)})<br><small>Deleted ${deletedAt}</small></span></label><div class="draft-actions"><button type="button" class="draft-action-button" onclick="restoreDeletedDraft(${d.id})" title="Restore draft" aria-label="Restore draft for ${client}"><i class="fas fa-rotate-left action-icon-primary"></i></button><button type="button" class="draft-action-button" onclick="permanentlyDeleteDraft(${d.id})" title="Permanently delete draft" aria-label="Permanently delete draft for ${client}"><i class="fas fa-trash action-icon-danger"></i></button></div></div>`;
     }).join('') : '<p class="paragraph-small">Recycle bin is empty.</p>';
-    const controls = type => `<div class="draft-selection-toolbar"><label><input type="checkbox" data-draft-select-all="${type}" onchange="selectAllDrafts('${type}', this)" aria-label="Select all ${type === 'active' ? 'saved drafts' : 'recycle bin drafts'}"> Select all</label><button type="button" class="btn-danger" data-draft-delete-selected="${type}" onclick="deleteSelectedDrafts('${type}')" disabled></button></div>`;
-    const html = `<h6 class="draft-list-heading">Saved Drafts</h6>${drafts.length ? controls('active') : ''}${activeHtml}<h6 class="draft-list-heading">Recycle Bin</h6>${deletedDrafts.length ? controls('deleted') : ''}${deletedHtml}`;
+    const controls = (type, count) => count ? `<div class="draft-section-controls"><div class="draft-more-actions"><button type="button" class="draft-more-button" onclick="toggleDraftActions('${type}', this)" aria-haspopup="true" aria-expanded="false">More actions <i class="fas fa-ellipsis-v" aria-hidden="true"></i></button><div class="draft-more-menu" hidden><button type="button" onclick="setDraftSelectionMode('${type}', ${!draftSelectionMode[type]})">${draftSelectionMode[type] ? 'Stop selecting' : type === 'active' ? 'Select drafts' : 'Select bin items'}</button></div></div>${draftSelectionMode[type] ? `<div class="draft-selection-toolbar"><label><input type="checkbox" data-draft-select-all="${type}" onchange="selectAllDrafts('${type}', this)" aria-label="Select all ${type === 'active' ? 'saved drafts' : 'recycle bin drafts'}"> Select all</label><button type="button" class="btn-danger" data-draft-delete-selected="${type}" onclick="deleteSelectedDrafts('${type}')" disabled hidden></button><button type="button" class="draft-selection-cancel" onclick="setDraftSelectionMode('${type}', false)">Cancel</button></div>` : ''}</div>` : '';
+    const expansion = (type, count, limit) => count > limit ? `<button type="button" class="draft-show-all" onclick="toggleDraftListExpanded('${type}')" aria-expanded="${draftListExpanded[type]}">${draftListExpanded[type] ? 'Show fewer' : `Show all (${count})`}</button>` : '';
+    const html = `<section class="draft-list-group"><h6 class="draft-list-heading">Saved Drafts</h6>${controls('active', drafts.length)}${activeHtml}${expansion('active', drafts.length, 5)}</section><section class="draft-list-group"><h6 class="draft-list-heading">Recycle Bin</h6>${controls('deleted', deletedDrafts.length)}${deletedHtml}${expansion('deleted', deletedDrafts.length, 4)}</section>`;
     if (container) container.innerHTML = html;
     if (view) view.innerHTML = html;
     updateDraftSelectionControls();
@@ -3916,16 +3942,6 @@ window.shareToWhatsApp = function() {
 function openView(type, draftId) {
     const modal = document.getElementById('viewsModal');
     if (type !== 'priceMgmt' && !inventoryPriceManager.leavePriceManagementEdit()) return;
-    modal.classList.toggle('price-management-fullscreen', type === 'priceMgmt');
-    modal.classList.toggle('customer-management-fullscreen', type === 'customers');
-    modal.classList.remove('ordering-fullscreen');
-    const orderingFullscreenButton = modal.querySelector('.ordering-fullscreen-toggle');
-    if (orderingFullscreenButton) {
-        orderingFullscreenButton.setAttribute('aria-pressed', 'false');
-        orderingFullscreenButton.setAttribute('aria-label', 'Expand ordering');
-        orderingFullscreenButton.title = 'Expand ordering';
-        orderingFullscreenButton.innerHTML = '<i class="fas fa-expand" aria-hidden="true"></i>';
-    }
     document.querySelectorAll('#viewsModal .view-panel').forEach(v => v.classList.remove('active'));
     
     const panel = document.getElementById('view-' + type);
@@ -3967,17 +3983,6 @@ function openView(type, draftId) {
 }
 
 const orderingSelection = new Map();
-
-window.toggleOrderingFullscreen = function() {
-    const modal = document.getElementById('viewsModal');
-    const button = modal?.querySelector('.ordering-fullscreen-toggle');
-    if (!modal || !button) return;
-    const expanded = modal.classList.toggle('ordering-fullscreen');
-    button.setAttribute('aria-pressed', String(expanded));
-    button.setAttribute('aria-label', expanded ? 'Exit fullscreen ordering' : 'Expand ordering');
-    button.title = expanded ? 'Exit fullscreen ordering' : 'Expand ordering';
-    button.innerHTML = `<i class="fas fa-${expanded ? 'compress' : 'expand'}" aria-hidden="true"></i>`;
-};
 
 function getSelectedOrderingItems() {
     const prices = inventoryPriceManager.getAutoPrices();

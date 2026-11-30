@@ -18,7 +18,7 @@ function createContainer() {
                 this.selectAll[match[1]] = { checked: false, indeterminate: false, closest: () => this };
             }
             for (const match of html.matchAll(/data-draft-delete-selected="(active|deleted)"/g)) {
-                this.buttons[match[1]] = { disabled: true, textContent: '' };
+                this.buttons[match[1]] = { disabled: true, hidden: true, textContent: '' };
             }
         },
         querySelectorAll(selector) {
@@ -60,12 +60,16 @@ for (const file of ['main.js', path.join('public', 'main.js')]) {
         const ids = key => read(key).map(item => item.id);
         context.loadDrafts();
 
+        assert.doesNotMatch(containers.draftsList.html, /data-draft-selection=/);
+        assert.match(containers.draftsList.html, /More actions[\s\S]*Select drafts/);
+        context.setDraftSelectionMode('active', true);
         const first = containers.draftsList.items.active[0];
         first.checked = true;
         context.selectDraft('active', first);
         assert.equal(containers.draftView.items.active[0].checked, true);
         assert.equal(containers.draftView.selectAll.active.indeterminate, true);
         assert.equal(containers.draftView.buttons.active.textContent, 'Move selected to bin (1)');
+        assert.equal(containers.draftView.buttons.active.hidden, false);
 
         const all = containers.draftView.selectAll.active;
         all.checked = true;
@@ -85,6 +89,7 @@ for (const file of ['main.js', path.join('public', 'main.js')]) {
         assert.ok(read('p3_pos_deleted_drafts')[2].deletedAt);
         assert.equal(containers.draftsList.buttons.active.disabled, true);
 
+        context.setDraftSelectionMode('deleted', true);
         const deleted = containers.draftView.items.deleted[0];
         deleted.checked = true;
         context.selectDraft('deleted', deleted);
@@ -110,5 +115,39 @@ for (const file of ['main.js', path.join('public', 'main.js')]) {
         context.deleteSelectedDrafts('deleted');
         assert.deepEqual(ids('p3_pos_deleted_drafts'), []);
         assert.match(containers.draftView.html, /Recycle bin is empty/);
+    });
+
+    test(`draft and recycle bin lists expand beyond their previews in ${file}`, () => {
+        const source = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+        const start = source.indexOf('function escapeDraftHtml(');
+        const end = source.indexOf('function buildStatementRows(', start);
+        const storage = new Map([
+            ['p3_pos_drafts', JSON.stringify(Array.from({ length: 6 }, (_, index) => ({ id: index + 1, client: `Draft ${index + 1}` })))],
+            ['p3_pos_deleted_drafts', JSON.stringify(Array.from({ length: 5 }, (_, index) => ({ id: index + 7, client: `Deleted ${index + 1}` })))]
+        ]);
+        const containers = { draftsList: createContainer(), draftView: createContainer() };
+        const context = vm.createContext({
+            document: { getElementById: id => containers[id] },
+            localStorage: {
+                getItem: key => storage.get(key) || null,
+                setItem: (key, value) => storage.set(key, value)
+            },
+            confirm: () => true,
+            alert: message => { throw new Error(message); }
+        });
+        vm.runInContext(source.slice(start, end), context);
+        context.loadDrafts();
+
+        const count = (html, type) => Array.from(html.matchAll(new RegExp(`data-draft-type="${type}"`, 'g'))).length;
+        assert.equal(count(containers.draftsList.html, 'active'), 5);
+        assert.equal(count(containers.draftsList.html, 'deleted'), 4);
+        assert.match(containers.draftsList.html, /Show all \(6\)/);
+        assert.match(containers.draftsList.html, /Show all \(5\)/);
+
+        context.toggleDraftListExpanded('active');
+        assert.equal(count(containers.draftsList.html, 'active'), 6);
+        assert.match(containers.draftsList.html, /Show fewer/);
+        context.toggleDraftListExpanded('deleted');
+        assert.equal(count(containers.draftsList.html, 'deleted'), 5);
     });
 }
