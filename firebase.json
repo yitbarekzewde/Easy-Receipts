@@ -12,6 +12,7 @@
     "location": "africa-south1"
   },
   "hosting": {
+    "site": "easy-receipts-2",
     "public": "public",
     "rewrites": [
       {
