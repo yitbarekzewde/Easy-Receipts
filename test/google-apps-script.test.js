@@ -18,6 +18,8 @@ test('Apps Script router handles all public email services', () => {
         'verifyOTP',
         'sendManualProfileOTP',
         'verifyManualProfileOTP',
+        'sendDashboardOTP',
+        'verifyDashboardOTP',
         'sendResetOTP',
         'resetPassword',
         'notifyAuthEvent',

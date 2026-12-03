@@ -55,6 +55,7 @@ for (const file of ['main.js', path.join('public', 'main.js')]) {
         });
         const manager = vm.runInContext(`${source.slice(start, end)}\nObject.create(CustomerManager.prototype)`, context);
         manager.getSavedCustomers = () => [customer];
+        manager.getDeletedCustomers = () => [];
         manager.renderCustomersList();
         assert.ok(customersView.innerHTML.indexOf('Deposit payment') < customersView.innerHTML.indexOf('Old store'));
         const button = { disabled: false, closest: () => details };

@@ -10,12 +10,16 @@ import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/
 import { auth } from "./firebase-config.js";
 
 const functions = getFunctions(getApp(), "africa-south1");
+const sendDashboardOtp = httpsCallable(functions, "sendDashboardOtp");
+const verifyDashboardOtp = httpsCallable(functions, "verifyDashboardOtp");
 const listBusinessAccounts = httpsCallable(functions, "listBusinessAccounts");
 const getAccountBusinessData = httpsCallable(functions, "getAccountBusinessData");
 const element = id => document.getElementById(id);
 let accounts = [];
 let isAdmin = false;
+let isDashboardOtpVerified = false;
 let authRun = 0;
+let dashboardOtpExpiryTimer = null;
 
 function escapeHtml(value) {
     return String(value == null ? "" : value).replace(/[&<>"']/g, character => ({
@@ -25,6 +29,14 @@ function escapeHtml(value) {
         '"': "&quot;",
         "'": "&#39;"
     })[character]);
+}
+
+function scheduleDashboardOtpExpiry(expiresAt) {
+    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+        throw new Error("The confirmation service returned an invalid expiration time.");
+    }
+    if (dashboardOtpExpiryTimer) clearTimeout(dashboardOtpExpiryTimer);
+    dashboardOtpExpiryTimer = setTimeout(requireDashboardOtpAgain, expiresAt - Date.now());
 }
 
 function formatDate(value) {
@@ -43,6 +55,45 @@ function setStatus(message, state = "") {
     const status = element("dashboardStatus");
     status.textContent = message;
     status.dataset.state = state;
+}
+
+function setOtpStatus(message, state = "") {
+    const status = element("dashboardOtpStatus");
+    status.textContent = message;
+    status.dataset.state = state;
+}
+
+function isDashboardOtpRequired(error) {
+    return error && (
+        error.details && error.details.reason === "dashboard-otp-required"
+        || error.code === "functions/failed-precondition"
+            && error.message === "Confirm the dashboard email code before accessing account data."
+    );
+}
+
+function clearDashboardData() {
+    accounts = [];
+    element("usersTableBody").innerHTML = "";
+    element("statsRow").innerHTML = "";
+    element("syncMessage").textContent = "";
+    element("modalProfileInfo").innerHTML = "";
+    element("modalBusinessData").innerHTML = "";
+}
+
+function requireDashboardOtpAgain() {
+    isDashboardOtpVerified = false;
+    if (dashboardOtpExpiryTimer) {
+        clearTimeout(dashboardOtpExpiryTimer);
+        dashboardOtpExpiryTimer = null;
+    }
+    closeAccountModal();
+    clearDashboardData();
+    element("dashboardContent").hidden = true;
+    element("dashboardOtpGate").hidden = false;
+    element("dashboardOtpForm").hidden = true;
+    element("dashboardOtp").value = "";
+    setOtpStatus("Your confirmation expired. Request a new email code to continue.", "error");
+    setStatus("Dashboard email confirmation is required.", "error");
 }
 
 function describeError(error) {
@@ -111,7 +162,7 @@ function renderUsers() {
 }
 
 async function loadAccounts() {
-    if (!isAdmin) return;
+    if (!isAdmin || !isDashboardOtpVerified) return;
     const run = authRun;
     const button = element("refreshAccounts");
     button.disabled = true;
@@ -124,7 +175,7 @@ async function loadAccounts() {
             const request = { pageSize: 100 };
             if (pageToken) request.pageToken = pageToken;
             const response = await listBusinessAccounts(request);
-            if (!isAdmin || run !== authRun) return;
+            if (!isAdmin || !isDashboardOtpVerified || run !== authRun) return;
             if (!response.data || !Array.isArray(response.data.accounts)) {
                 throw new Error("The dashboard service returned an invalid account list.");
             }
@@ -143,6 +194,10 @@ async function loadAccounts() {
         setStatus(`Connected as ${auth.currentUser.email || "administrator"}.`, "success");
     } catch (error) {
         if (!isAdmin || run !== authRun) return;
+        if (isDashboardOtpRequired(error)) {
+            requireDashboardOtpAgain();
+            return;
+        }
         console.error("Could not load Firebase business accounts.", error);
         element("syncMessage").textContent = describeError(error);
         setStatus("The account list could not be loaded.", "error");
@@ -193,7 +248,7 @@ function renderAccountData(result) {
 }
 
 async function openAccountData(uid) {
-    if (!isAdmin) return;
+    if (!isAdmin || !isDashboardOtpVerified) return;
     const run = authRun;
     const account = accounts.find(item => item.uid === uid);
     if (!account) return;
@@ -209,13 +264,17 @@ async function openAccountData(uid) {
     element("closeUserModal").focus();
     try {
         const response = await getAccountBusinessData({ uid: account.uid });
-        if (!isAdmin || run !== authRun) return;
+        if (!isAdmin || !isDashboardOtpVerified || run !== authRun) return;
         if (!response.data || !Array.isArray(response.data.customers) || !Array.isArray(response.data.receipts)) {
             throw new Error("The dashboard service returned incomplete business data.");
         }
         renderAccountData(response.data);
     } catch (error) {
         if (!isAdmin || run !== authRun) return;
+        if (isDashboardOtpRequired(error)) {
+            requireDashboardOtpAgain();
+            return;
+        }
         console.error("Could not load this account's cloud data.", error);
         element("modalBusinessData").innerHTML = `<p class="empty-state">${escapeHtml(describeError(error))}</p>`;
     }
@@ -266,6 +325,61 @@ element("signOut").addEventListener("click", async () => {
     }
 });
 
+element("sendDashboardOtp").addEventListener("click", async event => {
+    const button = event.currentTarget;
+    const run = authRun;
+    button.disabled = true;
+    setOtpStatus("Sending a confirmation code...", "");
+    try {
+        const response = await sendDashboardOtp();
+        if (run !== authRun || !isAdmin) return;
+        element("dashboardOtpForm").hidden = false;
+        element("dashboardOtp").focus();
+        setOtpStatus(`A code was sent to ${response.data.email || "the administrator email"}.`, "success");
+    } catch (error) {
+        if (run !== authRun) return;
+        console.error("Could not send dashboard confirmation code.", error);
+        setOtpStatus(error.message || "Could not send the email code. Please try again.", "error");
+    } finally {
+        button.disabled = false;
+    }
+});
+
+element("dashboardOtpForm").addEventListener("submit", async event => {
+    event.preventDefault();
+    const button = element("verifyDashboardOtp");
+    const run = authRun;
+    const otp = element("dashboardOtp").value.trim();
+    if (!/^\d{6}$/.test(otp)) {
+        setOtpStatus("Enter the six-digit code from your email.", "error");
+        return;
+    }
+
+    button.disabled = true;
+    setOtpStatus("Checking the code...", "");
+    try {
+        const response = await verifyDashboardOtp({ otp });
+        if (run !== authRun || !isAdmin) return;
+        if (!response.data || response.data.success !== true) {
+            throw new Error("The confirmation service returned an invalid response.");
+        }
+        scheduleDashboardOtpExpiry(response.data.expiresAt);
+        isDashboardOtpVerified = true;
+        element("dashboardOtpGate").hidden = true;
+        element("dashboardOtp").value = "";
+        element("dashboardContent").hidden = false;
+        setOtpStatus("Email confirmation complete.", "success");
+        setStatus("Dashboard email confirmed.", "success");
+        await loadAccounts();
+    } catch (error) {
+        if (run !== authRun) return;
+        console.error("Could not verify dashboard confirmation code.", error);
+        setOtpStatus(error.message || "The code could not be verified. Please try again.", "error");
+    } finally {
+        button.disabled = false;
+    }
+});
+
 element("refreshAccounts").addEventListener("click", loadAccounts);
 element("searchInput").addEventListener("input", renderUsers);
 element("sortSelect").addEventListener("change", renderUsers);
@@ -280,16 +394,22 @@ document.addEventListener("keydown", event => {
 onAuthStateChanged(auth, async user => {
     const run = ++authRun;
     isAdmin = false;
-    accounts = [];
+    isDashboardOtpVerified = false;
+    if (dashboardOtpExpiryTimer) {
+        clearTimeout(dashboardOtpExpiryTimer);
+        dashboardOtpExpiryTimer = null;
+    }
     closeAccountModal();
     element("dashboardContent").hidden = true;
     element("adminLoginForm").hidden = Boolean(user);
     element("googleSignIn").hidden = Boolean(user);
     element("adminSession").hidden = !user;
+    element("dashboardOtpGate").hidden = true;
+    element("dashboardOtpForm").hidden = true;
+    element("dashboardOtp").value = "";
+    setOtpStatus("");
     element("signedInAs").textContent = user ? `Signed in as ${user.email || "Firebase user"}` : "";
-    element("usersTableBody").innerHTML = "";
-    element("statsRow").innerHTML = "";
-    element("syncMessage").textContent = "";
+    clearDashboardData();
 
     if (!user) {
         setStatus("Sign in with the authorized administrator account to load Firebase accounts.", "");
@@ -305,8 +425,8 @@ onAuthStateChanged(auth, async user => {
             return;
         }
         isAdmin = true;
-        element("dashboardContent").hidden = false;
-        await loadAccounts();
+        element("dashboardOtpGate").hidden = false;
+        setStatus("Administrator access confirmed. Verify your email to continue.", "success");
     } catch (error) {
         if (run !== authRun) return;
         console.error("Could not verify dashboard administrator access.", error);

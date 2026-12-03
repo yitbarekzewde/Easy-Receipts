@@ -26,6 +26,7 @@ const BUSINESS_KEYS = new Set([
     "p3_pos_snapshots",
     "p3_receipt_sequences",
     "p3_saved_customers",
+    "p3_deleted_customers",
     "p3_saved_stores",
     "p3_stock_audit",
     "p3_stock_items"
@@ -45,6 +46,7 @@ let pendingWrites = new Map();
 let flushTimer = 0;
 let latestRemoteChangeAt = 0;
 let syncNoticeTimer = 0;
+let signInPromptVisible = false;
 window.easyReceiptHasAuthAccount = false;
 
 const CATALOG_KEYS = new Set([
@@ -82,6 +84,22 @@ function getStorageMode() {
         return "cloud";
     }
 }
+
+function hasVerifiedSavedEmail() {
+    try {
+        const profile = JSON.parse(localStorage.getItem("p3_user_profile") || "null");
+        return Boolean(profile?.email && profile.emailVerified === true);
+    } catch (error) {
+        console.error("Could not check the saved email verification state.", error);
+        return false;
+    }
+}
+
+function hideVerifiedSignInPrompt() {
+    if (signInPromptVisible && hasVerifiedSavedEmail()) hideSyncNotice();
+}
+
+window.easyReceiptRefreshSignInPrompt = hideVerifiedSignInPrompt;
 
 function isBusinessKey(key) {
     return BUSINESS_KEYS.has(key) && !(staffContext && CATALOG_KEYS.has(key));
@@ -212,6 +230,7 @@ function getOrCreateSyncNotice() {
 function hideSyncNotice() {
     window.clearTimeout(syncNoticeTimer);
     syncNoticeTimer = 0;
+    signInPromptVisible = false;
     const notice = document.getElementById("cloudSyncNotice");
     if (notice) notice.style.display = "none";
 }
@@ -265,6 +284,7 @@ function showSignInPrompt(message) {
     const googleButtonHost = document.createElement("div");
     notice.appendChild(googleButtonHost);
     renderGoogleSignInButton(googleButtonHost);
+    signInPromptVisible = true;
 }
 
 function showSyncNotice(message, isError = false, offerReload = false) {
@@ -673,7 +693,7 @@ onAuthStateChanged(auth, user => {
     window.easyReceiptStaff = null;
     const run = ++authRun;
     if (!user) {
-        if (getStorageMode() === "local") {
+        if (getStorageMode() === "local" || hasVerifiedSavedEmail()) {
             hideSyncNotice();
             return;
         }

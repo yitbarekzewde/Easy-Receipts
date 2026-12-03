@@ -4,6 +4,13 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
+test('repository-root sales links resolve to the public sales page', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+    assert.ok(fs.existsSync(path.join(__dirname, '..', 'public', 'sales.html')));
+    assert.equal((source.match(/window\.location\.href='public\/sales\.html'/g) || []).length, 2);
+    assert.doesNotMatch(source, /window\.location\.href='sales\.html'/);
+});
+
 test('customer purchase list excludes deposit payments', () => {
     const source = fs.readFileSync(path.join(__dirname, '..', 'public', 'sales.js'), 'utf8');
     const start = source.indexOf('    function getCustomerPurchases(');

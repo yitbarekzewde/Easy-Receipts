@@ -20,11 +20,20 @@ for (const file of ['main.js', path.join('public', 'main.js')]) {
         assert.ok(editEnd > editStart);
 
         const storedValues = new Map([['p3_app_settings', JSON.stringify({ defaultTax: '8.5' })]]);
+        const visibility = { taxHidden: false, discountHidden: false, receiptTaxHidden: false, receiptDiscountHidden: false };
         const fields = {
             discount: { value: '10' },
             tax: { value: '10' },
             paid: { value: '0' },
-            online: { value: '0' }
+            online: { value: '0' },
+            settingEnableTax: { checked: false },
+            settingEnableDiscount: { checked: true },
+            defaultTaxSetting: { classList: { toggle: (name, hidden) => { visibility.taxHidden = hidden; } } },
+            defaultDiscountSetting: { classList: { toggle: (name, hidden) => { visibility.discountHidden = hidden; } } },
+            taxControl: { classList: { toggle: (name, hidden) => { visibility.receiptTaxHidden = hidden; } } },
+            discountControl: { classList: { toggle: (name, hidden) => { visibility.receiptDiscountHidden = hidden; } } },
+            taxEditValue: { textContent: '' },
+            discountEditValue: { textContent: '' }
         };
         const prompts = [];
         const alerts = [];
@@ -43,6 +52,24 @@ for (const file of ['main.js', path.join('public', 'main.js')]) {
         assert.equal(authManager.getStoredSettings().enableTax, true);
         assert.equal(authManager.getStoredSettings().enableDiscount, true);
         assert.equal(authManager.getStoredSettings().defaultDiscount, '0.00');
+        authManager.settings = authManager.getStoredSettings();
+        authManager.updateDefaultAdjustmentSettingVisibility();
+        assert.equal(visibility.taxHidden, true);
+        assert.equal(visibility.discountHidden, false);
+        fields.settingEnableTax.checked = true;
+        fields.settingEnableDiscount.checked = false;
+        authManager.updateDefaultAdjustmentSettingVisibility();
+        assert.equal(visibility.taxHidden, false);
+        assert.equal(visibility.discountHidden, true);
+        authManager.settings.enableTax = false;
+        authManager.settings.enableDiscount = false;
+        authManager.updateReceiptAdjustmentControls();
+        assert.equal(visibility.receiptTaxHidden, true);
+        assert.equal(visibility.receiptDiscountHidden, true);
+        authManager.settings.enableTax = true;
+        authManager.updateReceiptAdjustmentControls();
+        assert.equal(visibility.receiptTaxHidden, false);
+        assert.equal(visibility.receiptDiscountHidden, true);
 
         context.authManager = { settings: { enableTax: true, enableDiscount: true } };
         const cart = vm.runInContext(
@@ -76,6 +103,13 @@ for (const file of ['main.js', path.join('public', 'main.js')]) {
     });
 }
 
+for (const file of ['styles.css', path.join('public', 'styles.css')]) {
+    test(`disabled receipt adjustment controls stay hidden in ${file}`, () => {
+        const source = read(file);
+        assert.match(source, /\.receipt-adjustment-control\.hidden\s*\{\s*display:\s*none;\s*\}/);
+    });
+}
+
 for (const file of ['index.html', path.join('public', 'index.html')]) {
     test(`receipt adjustments are editable buttons in ${file}`, () => {
         const source = read(file);
@@ -86,5 +120,9 @@ for (const file of ['index.html', path.join('public', 'index.html')]) {
         assert.match(source, /id="settingEnableTax"/);
         assert.match(source, /id="settingEnableDiscount"/);
         assert.match(source, /id="settingDefaultDiscount"/);
+        assert.match(source, /id="defaultTaxSetting"/);
+        assert.match(source, /id="defaultDiscountSetting"/);
+        assert.match(source, /id="settingEnableTax" onchange="authManager\.updateDefaultAdjustmentSettingVisibility\(\)"/);
+        assert.match(source, /id="settingEnableDiscount" onchange="authManager\.updateDefaultAdjustmentSettingVisibility\(\)"/);
     });
 }

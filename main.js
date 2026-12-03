@@ -128,6 +128,7 @@ class AuthManager {
         this.pendingSetupPic = null;
         this.pendingManualProfile = null;
         this.manualProfileRequestInProgress = false;
+        this.pendingPhoneVerification = null;
         this.settings = this.getDefaultSettings();
     }
     getStoredProfile() { return JSON.parse(localStorage.getItem('p3_user_profile') || 'null'); }
@@ -184,6 +185,7 @@ class AuthManager {
             discountInput.value = this.settings.defaultDiscount;
         }
         this.updateReceiptAdjustmentControls();
+        this.updateDefaultAdjustmentSettingVisibility();
         if (typeof cartManager !== 'undefined') cartManager.updateUI();
     }
     updateReceiptAdjustmentControls() {
@@ -197,6 +199,14 @@ class AuthManager {
         discountControl?.classList.toggle('hidden', !this.settings.enableDiscount);
         if (taxValue) taxValue.textContent = `${tax.toFixed(2)}%`;
         if (discountValue) discountValue.textContent = `${discount.toFixed(2)}%`;
+    }
+    updateDefaultAdjustmentSettingVisibility() {
+        const taxSetting = document.getElementById('defaultTaxSetting');
+        const discountSetting = document.getElementById('defaultDiscountSetting');
+        const enableTax = document.getElementById('settingEnableTax');
+        const enableDiscount = document.getElementById('settingEnableDiscount');
+        taxSetting?.classList.toggle('hidden', !(enableTax ? enableTax.checked : this.settings.enableTax));
+        discountSetting?.classList.toggle('hidden', !(enableDiscount ? enableDiscount.checked : this.settings.enableDiscount));
     }
     renderSettings() {
         const theme = document.getElementById('settingTheme');
@@ -215,6 +225,7 @@ class AuthManager {
         if (enableTax) enableTax.checked = this.settings.enableTax;
         if (enableDiscount) enableDiscount.checked = this.settings.enableDiscount;
         if (storageMode) storageMode.value = this.settings.storageMode;
+        this.updateDefaultAdjustmentSettingVisibility();
     }
     async saveSettings() {
         const status = document.getElementById('settingsSaveStatus');
@@ -322,11 +333,23 @@ class AuthManager {
         if (!this.currentUser) return alert('Sign in or create a profile before saving account details.');
         const name = document.getElementById('accountDisplayName').value.trim();
         if (!name) return alert('Display name is required.');
+        const phone = document.getElementById('accountPhone').value.trim();
+        const phoneChanged = phone !== String(this.currentUser.phone || '').trim();
+        const phoneNeedsVerification = Boolean(phone && (phoneChanged || !this.currentUser.phoneVerified));
+        if (phone && (phoneChanged || !this.currentUser.phoneVerified)) {
+            const status = document.getElementById('phoneVerificationStatus');
+            if (status) {
+                status.textContent = 'This phone number is not verified. You can verify it now or save it and verify later.';
+                status.classList.remove('account-status-error');
+            }
+            if (!confirm('This phone number has not been verified. Save it now and verify it later?')) return;
+        }
         const updates = {
             ...this.currentUser,
             name,
             businessName: document.getElementById('accountBusinessName').value.trim(),
-            phone: document.getElementById('accountPhone').value.trim(),
+            phone,
+            phoneVerified: phone && !phoneChanged ? Boolean(this.currentUser.phoneVerified) : false,
             role: document.getElementById('accountRole').value
         };
         if (this.currentUser.provider === 'manual') {
@@ -336,7 +359,107 @@ class AuthManager {
             ...updates
         });
         const status = document.getElementById('profileSaveStatus');
-        if (status) status.textContent = 'Profile saved on this device.';
+        if (status) {
+            status.textContent = phoneNeedsVerification
+                ? 'Profile saved. Your phone number is unverified; you can verify it later.'
+                : 'Profile saved on this device.';
+        }
+    }
+    normalizePhoneForVerification(phone) {
+        const normalized = String(phone || '').trim().replace(/[\s()-]/g, '');
+        if (!normalized.startsWith('+') || !/^\+[0-9]{8,15}$/.test(normalized)) return null;
+        return normalized;
+    }
+    resetPhoneVerification() {
+        const phone = document.getElementById('accountPhone')?.value.trim();
+        this.pendingPhoneVerification = null;
+        document.getElementById('phoneVerificationPanel')?.setAttribute('hidden', '');
+        const code = document.getElementById('accountPhoneCode');
+        if (code) code.value = '';
+        const status = document.getElementById('phoneVerificationStatus');
+        if (status) {
+            status.textContent = phone ? 'Phone number changed. Verify it before saving.' : '';
+            status.classList.toggle('account-status-error', Boolean(phone));
+        }
+    }
+    async sendPhoneVerification() {
+        const input = document.getElementById('accountPhone');
+        const phone = this.normalizePhoneForVerification(input?.value);
+        const status = document.getElementById('phoneVerificationStatus');
+        const button = document.getElementById('sendPhoneVerification');
+        if (!phone) {
+            if (status) {
+                status.textContent = 'Enter a phone number in international format, for example +27 82 000 0000.';
+                status.classList.add('account-status-error');
+            }
+            input?.focus();
+            return;
+        }
+        if (button) button.disabled = true;
+        try {
+            const response = await fetch(APPS_SCRIPT_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify({ action: 'sendPhoneOTP', phone })
+            });
+            const result = await response.json();
+            if (!response.ok || !result.success) throw new Error(result.message || 'Could not send the SMS code.');
+            this.pendingPhoneVerification = phone;
+            document.getElementById('phoneVerificationPanel').hidden = false;
+            document.getElementById('accountPhoneCode').disabled = false;
+            if (status) {
+                status.textContent = `SMS verification code sent to ${phone}.`;
+                status.classList.remove('account-status-error');
+            }
+            document.getElementById('accountPhoneCode')?.focus();
+        } catch (error) {
+            if (status) {
+                status.textContent = error.message || 'Could not send the SMS code.';
+                status.classList.add('account-status-error');
+            }
+        } finally {
+            if (button) button.disabled = false;
+        }
+    }
+    async confirmPhoneVerification() {
+        const phone = this.pendingPhoneVerification;
+        const code = document.getElementById('accountPhoneCode')?.value.trim();
+        const status = document.getElementById('phoneVerificationStatus');
+        if (!phone) return alert('Request an SMS verification code first.');
+        if (!/^\d{6}$/.test(code || '')) {
+            if (status) status.textContent = 'Enter the 6-digit SMS code.';
+            return;
+        }
+        const button = document.getElementById('confirmPhoneVerification');
+        if (button) button.disabled = true;
+        try {
+            const response = await fetch(APPS_SCRIPT_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify({ action: 'verifyPhoneOTP', phone, otp: code })
+            });
+            const result = await response.json();
+            if (!response.ok || !result.success) throw new Error(result.message || 'Phone verification failed.');
+            this.currentUser = {
+                ...this.currentUser,
+                phone,
+                phoneVerified: true
+            };
+            this.saveProfile(this.currentUser);
+            document.getElementById('phoneVerificationPanel').hidden = true;
+            if (status) {
+                status.textContent = 'Phone number verified.';
+                status.classList.remove('account-status-error');
+            }
+            this.pendingPhoneVerification = null;
+        } catch (error) {
+            if (status) {
+                status.textContent = error.message || 'Phone verification failed.';
+                status.classList.add('account-status-error');
+            }
+        } finally {
+            if (button) button.disabled = false;
+        }
     }
     downloadProfile() {
         if (!this.currentUser) return alert('There is no profile to export.');
@@ -354,6 +477,7 @@ class AuthManager {
     saveProfile(profileObj) {
         this.currentUser = profileObj;
         localStorage.setItem('p3_user_profile', JSON.stringify(profileObj));
+        window.easyReceiptRefreshSignInPrompt?.();
         this.updateAuthControls();
         document.getElementById('user-display-name').innerText = profileObj.name || 'Cashier';
         
@@ -410,7 +534,13 @@ class AuthManager {
         if (!this.currentUser) return;
         this.currentUser = { ...this.currentUser, emailVerified: Boolean(emailVerified) };
         localStorage.setItem('p3_user_profile', JSON.stringify(this.currentUser));
+        window.easyReceiptRefreshSignInPrompt?.();
         this.renderEmailVerificationNotice();
+        if (emailVerified || this.currentUser.provider !== 'manual') {
+            document.querySelector('.manual-google-notice')?.remove();
+        } else {
+            this.showManualGoogleSignInNotice();
+        }
     }
     async sendVerificationEmail() {
         const button = document.querySelector('#emailVerificationNotice button');
@@ -450,7 +580,7 @@ class AuthManager {
             this.saveProfile(saved);
             document.getElementById('profile-setup-view').style.display = 'none';
             document.getElementById('profile-active-view').classList.remove('hidden');
-            if (saved.provider === 'manual') this.showManualGoogleSignInNotice();
+            if (saved.provider === 'manual' && saved.emailVerified === false) this.showManualGoogleSignInNotice();
         } else { 
             this.currentUser = null; 
             document.getElementById('user-display-name').innerText = "Guest Cashier"; 
@@ -478,6 +608,10 @@ class AuthManager {
         if (panel) panel.classList.add('active');
     }
     showManualGoogleSignInNotice() {
+        if (this.currentUser?.provider !== 'manual' || this.currentUser.emailVerified !== false) {
+            document.querySelector('.manual-google-notice')?.remove();
+            return;
+        }
         document.querySelector('.manual-google-notice')?.remove();
         const notice = document.createElement('div');
         notice.className = 'manual-google-notice';
@@ -853,10 +987,66 @@ class StoreManager {
 
 // ─── CUSTOMER DATA & STRUCTURED HISTORY MATRIX (MATCHES IMAGE LAYOUT) ───────
 class CustomerManager {
-    getSavedCustomers() 
-
-    { return JSON.parse(localStorage.getItem('p3_saved_customers') || '[]'); }
+    getSavedCustomers() { return JSON.parse(localStorage.getItem('p3_saved_customers') || '[]'); }
     setSavedCustomers(customers) { localStorage.setItem('p3_saved_customers', JSON.stringify(customers)); }
+    getDeletedCustomers() {
+        const customers = JSON.parse(localStorage.getItem('p3_deleted_customers') || '[]');
+        return Array.isArray(customers) ? customers.filter(customer => customer && typeof customer === 'object') : [];
+    }
+    setDeletedCustomers(customers) { localStorage.setItem('p3_deleted_customers', JSON.stringify(customers)); }
+
+    processCustomerDeletionQueue() {
+        const customers = this.getSavedCustomers();
+        const now = Date.now();
+        const deletionDelay = 72 * 60 * 60 * 1000;
+        const expired = customers.filter(customer => {
+            const requestedAt = Number(customer.deletionRequestedAt);
+            return Number.isFinite(requestedAt) && requestedAt > 0 && now - requestedAt >= deletionDelay;
+        });
+        if (!expired.length) return false;
+
+        const expiredCustomers = new Set(expired);
+        const archived = this.getDeletedCustomers();
+        expired.forEach(customer => archived.push({ ...customer, deletedAt: now }));
+        this.setSavedCustomers(customers.filter(customer => !expiredCustomers.has(customer)));
+        const activeCustomerId = localStorage.getItem('p3_active_customer');
+        if (expired.some(customer => String(customer.id) === activeCustomerId)) {
+            localStorage.removeItem('p3_active_customer');
+        }
+        this.setDeletedCustomers(archived);
+        return true;
+    }
+
+    formatCustomerDeletionCountdown(deadline) {
+        const seconds = Math.ceil(Math.max(0, Number(deadline) - Date.now()) / 1000);
+        const hours = Math.floor(seconds / 3600);
+        const minutes = Math.floor((seconds % 3600) / 60);
+        const remainingSeconds = seconds % 60;
+        return `${hours}h ${String(minutes).padStart(2, '0')}m ${String(remainingSeconds).padStart(2, '0')}s`;
+    }
+
+    updateCustomerDeletionCountdowns() {
+        document.querySelectorAll?.('.customer-delete-countdown').forEach(element => {
+            element.textContent = this.formatCustomerDeletionCountdown(element.dataset.deadline);
+        });
+    }
+
+    syncCustomerDeletionTimer(hasPendingDeletions) {
+        if (typeof window === 'undefined') return;
+        if (hasPendingDeletions && !this.customerDeletionTimer) {
+            this.customerDeletionTimer = window.setInterval(() => {
+                if (this.processCustomerDeletionQueue()) {
+                    this.renderCustomersList();
+                    this.renderCustomerSuggestions();
+                } else {
+                    this.updateCustomerDeletionCountdowns();
+                }
+            }, 1000);
+        } else if (!hasPendingDeletions && this.customerDeletionTimer) {
+            window.clearInterval(this.customerDeletionTimer);
+            this.customerDeletionTimer = null;
+        }
+    }
 
     getDuplicateTransactionHistoryIndices(customer) {
         const history = Array.isArray(customer.history) ? customer.history : [];
@@ -885,6 +1075,7 @@ class CustomerManager {
     }
 
     renderCustomerSuggestions() {
+        this.processCustomerDeletionQueue();
         const select = document.getElementById('customerSelect');
         if (!select) return;
         const customers = this.getSavedCustomers();
@@ -928,7 +1119,7 @@ class CustomerManager {
     escapeHtml(value) {
         return String(value || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
     }
-    constructor() { this.renderCustomerSuggestions(); this.renderCustomersList(); 
+    constructor() { this.pendingCustomerPicture = null; this.customerPictureProcessing = false; this.renderCustomerSuggestions(); this.renderCustomersList();
        
     }
 
@@ -991,21 +1182,178 @@ class CustomerManager {
         }
     }
 
+    async chooseCustomerContact() {
+        const contactPicker = navigator.contacts;
+        if (!contactPicker || typeof contactPicker.select !== 'function') {
+            return alert('Contact picking is not supported in this browser. Enter the customer name, email, and phone number manually.');
+        }
+        try {
+            const contacts = await contactPicker.select(['name', 'tel', 'email'], { multiple: false });
+            const contact = contacts && contacts[0];
+            if (!contact) return;
+            const name = Array.isArray(contact.name) ? contact.name.find(Boolean) : contact.name;
+            const phoneNumbers = Array.isArray(contact.tel) ? contact.tel.filter(Boolean) : [];
+            const emails = Array.isArray(contact.email) ? contact.email.filter(Boolean) : [];
+            if (!phoneNumbers.length && !emails.length) return alert('The selected contact does not have an email address or phone number.');
+            let phone = phoneNumbers[0] || '';
+            if (phoneNumbers.length > 1) {
+                const choices = phoneNumbers.map((number, index) => `${index + 1}. ${number}`).join('\n');
+                const selection = prompt(`Choose a phone number for ${name || 'this contact'}:\n${choices}`, '1');
+                if (selection === null) return;
+                const selectedIndex = Number(selection) - 1;
+                if (!Number.isInteger(selectedIndex) || selectedIndex < 0 || selectedIndex >= phoneNumbers.length) {
+                    return alert('Choose a valid phone number from the list.');
+                }
+                phone = phoneNumbers[selectedIndex];
+            }
+            if (name) document.getElementById('newCustomerName').value = name;
+            document.getElementById('newCustomerPhone').value = phone;
+            const emailInput = document.getElementById('newCustomerEmail');
+            if (emailInput && emails.length) emailInput.value = emails[0];
+        } catch (error) {
+            if (error && error.name === 'AbortError') return;
+            console.error('Could not select a customer contact.', error);
+            alert('Could not access your contacts. Enter the customer details manually.');
+        }
+    }
+
+    handleCustomerPictureUpload(event) {
+        const file = event.target.files && event.target.files[0];
+        if (!file) return;
+        const preview = document.getElementById('newCustomerPicturePreview');
+        const addButton = document.getElementById('addCustomerButton');
+        const fail = message => {
+            this.pendingCustomerPicture = null;
+            this.customerPictureProcessing = false;
+            event.target.value = '';
+            if (preview) {
+                preview.removeAttribute('src');
+                preview.hidden = true;
+            }
+            if (addButton) addButton.disabled = false;
+            event.target.disabled = false;
+            alert(message);
+        };
+        if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+            return fail('Choose a JPEG, PNG, or WebP image.');
+        }
+        if (file.size > 8 * 1024 * 1024) return fail('Choose an image smaller than 8 MB.');
+
+        this.customerPictureProcessing = true;
+        this.pendingCustomerPicture = null;
+        if (addButton) addButton.disabled = true;
+        event.target.disabled = true;
+        const reader = new FileReader();
+        reader.onerror = () => {
+            console.error('Could not read the customer picture.', reader.error);
+            fail('Could not read the customer picture. Please try another image.');
+        };
+        reader.onload = () => {
+            const image = new Image();
+            image.onerror = () => {
+                console.error('Could not open the selected customer picture.');
+                fail('Could not open the customer picture. Please try another image.');
+            };
+            image.onload = () => {
+                try {
+                    if (!image.naturalWidth || !image.naturalHeight) throw new Error('Image has no dimensions.');
+                    const scale = Math.min(1, 320 / Math.max(image.naturalWidth, image.naturalHeight));
+                    const canvas = document.createElement('canvas');
+                    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+                    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+                    const context = canvas.getContext('2d');
+                    if (!context) throw new Error('Canvas context is unavailable.');
+                    context.fillStyle = '#fff';
+                    context.fillRect(0, 0, canvas.width, canvas.height);
+                    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+                    this.pendingCustomerPicture = canvas.toDataURL('image/jpeg', 0.8);
+                    if (preview) {
+                        preview.src = this.pendingCustomerPicture;
+                        preview.hidden = false;
+                    }
+                } catch (error) {
+                    console.error('Could not process the customer picture.', error);
+                    fail('Could not process the customer picture. Please try another image.');
+                } finally {
+                    this.customerPictureProcessing = false;
+                    if (addButton) addButton.disabled = false;
+                    event.target.disabled = false;
+                }
+            };
+            image.src = String(reader.result);
+        };
+        reader.readAsDataURL(file);
+    }
+
+    resetCustomerEntryForm() {
+        ['newCustomerName', 'newCustomerProfileName', 'newCustomerEmail', 'newCustomerPhone', 'newCustomerPicture'].forEach(id => {
+            const input = document.getElementById(id);
+            if (input) input.value = '';
+        });
+        const preview = document.getElementById('newCustomerPicturePreview');
+        if (preview) {
+            preview.removeAttribute('src');
+            preview.hidden = true;
+        }
+        this.pendingCustomerPicture = null;
+    }
+
+    toggleCustomerEntryForm(open) {
+        const form = document.getElementById('customerCreateForm');
+        const trigger = document.getElementById('showCustomerFormButton');
+        if (!form) return;
+        const isOpen = typeof open === 'boolean' ? open : form.hidden;
+        form.hidden = !isOpen;
+        if (trigger) {
+            trigger.hidden = isOpen;
+            trigger.setAttribute('aria-expanded', String(isOpen));
+        }
+        if (isOpen) document.getElementById('newCustomerName')?.focus();
+    }
+
     addCustomerManual() {
-        const input = document.getElementById('newCustomerName');
+        if (this.customerPictureProcessing) return alert('Wait for the customer picture to finish processing.');
+        const nameInput = document.getElementById('newCustomerName');
+        const profileNameInput = document.getElementById('newCustomerProfileName');
+        const emailInput = document.getElementById('newCustomerEmail');
         const phoneInput = document.getElementById('newCustomerPhone');
-        const name = input.value.trim();
+        const name = nameInput?.value.trim() || profileNameInput?.value.trim() || '';
+        const email = emailInput?.value.trim() || '';
         const phone = phoneInput?.value.trim() || '';
-        if (!name) return alert("Please enter a customer name.");
-        let customers = this.getSavedCustomers();
-        if (customers.some(c => c.name.toLowerCase() === name.toLowerCase())) return alert("This profile identity already exists.");
-        
-        customers.push({ id: Date.now(), name, email: '', phone, due: 0, deposit: 0, history: [] });
+        if (!name) return alert('Please enter a customer name.');
+        if (email && emailInput && !emailInput.checkValidity()) return alert('Please enter a valid customer email address.');
+
+        const customers = this.getSavedCustomers();
+        const existing = customers.find(customer => customer.name.toLowerCase() === name.toLowerCase());
+        if (existing) {
+            if (!email && !phone && !this.pendingCustomerPicture) return alert('This profile identity already exists.');
+            if (email) existing.email = email;
+            if (phone) existing.phone = phone;
+            if (this.pendingCustomerPicture) existing.picture = this.pendingCustomerPicture;
+            this.setSavedCustomers(customers);
+            this.resetCustomerEntryForm();
+            this.renderCustomersList();
+            this.renderCustomerSuggestions();
+            this.toggleCustomerEntryForm(false);
+            return;
+        }
+
+        const customer = {
+            id: Date.now(),
+            name,
+            email,
+            phone,
+            ...(this.pendingCustomerPicture ? { picture: this.pendingCustomerPicture } : {}),
+            due: 0,
+            deposit: 0,
+            history: []
+        };
+        customers.push(customer);
         this.setSavedCustomers(customers);
-        input.value = '';
-        if (phoneInput) phoneInput.value = '';
+        this.resetCustomerEntryForm();
         this.renderCustomersList();
         this.renderCustomerSuggestions();
+        this.toggleCustomerEntryForm(false);
     }
 
     addCustomerFromInput() {
@@ -1080,11 +1428,13 @@ class CustomerManager {
     }
 
     renderCustomersList() {
+        this.processCustomerDeletionQueue();
         const views = ['customersListView', 'profileCustomerHistory']
             .map(id => document.getElementById(id))
             .filter(Boolean);
         if (!views.length) return;
         const customers = this.getSavedCustomers();
+        const deletedCustomers = this.getDeletedCustomers();
         const paymentMethods = [...new Set(customers.flatMap(customer =>
             (Array.isArray(customer.depositPayments) ? customer.depositPayments : [])
                 .map(payment => String(payment.method || '').trim())
@@ -1118,6 +1468,7 @@ class CustomerManager {
                     historyHtml = `
                     <div class="statement-share-controls">
                         <button type="button" class="btn-primary" onclick="customerManager.toggleStatementShare(this)" aria-expanded="false">Share statement</button>
+                        <button type="button" class="btn-secondary" onclick="customerManager.downloadCustomerStatement(${c.id})"><i class="fas fa-file-code" aria-hidden="true"></i> Download Statement (HTML)</button>
                         <div class="statement-more-actions">
                             <button type="button" class="statement-more-button" onclick="customerManager.toggleDuplicateTransactionActions(this)" aria-label="More statement actions" title="More actions" aria-expanded="false"><i class="fas fa-ellipsis-v" aria-hidden="true"></i></button>
                             <div class="statement-more-menu" hidden>
@@ -1133,8 +1484,8 @@ class CustomerManager {
                             <div class="statement-share-result" aria-live="polite"></div>
                         </div>
                     </div>
-                    <div style="overflow-x: auto; margin-top: 12px; border: 1px solid #e2e8f0; border-radius: 8px;">
-                        <table style="width:100%; border-collapse:collapse; text-align:left; font-size:13px; font-family:sans-serif;">
+                    <div class="customer-history-table-wrap">
+                        <table class="customer-history-table">
                             <thead>
                                 <tr style="background:#f8fafc; border-bottom:1px solid #e2e8f0; color:#475569;">
                                     <th style="padding:12px 10px;">Store Name</th>
@@ -1164,13 +1515,13 @@ class CustomerManager {
 
                                     return `
                                     <tr style="border-bottom:1px solid #f1f5f9; color:#1e293b;">
-                                        <td style="padding:10px; font-weight:600; color:var(--dark);"><label class="statement-select" hidden><input type="checkbox" value="${h.statementIndex}" data-entry="${encodeURIComponent(JSON.stringify(h))}" onchange="customerManager.updateSelectAllStatements(this)" aria-label="Select transaction"> Select</label>${h.store}<br><small>Ref: ${h.receiptRef || `ER-${h.id}`}</small></td>
-                                        <td style="padding:10px; white-space:nowrap; color:#64748b;">${h.timestamp}</td>
+                                        <td style="padding:10px; font-weight:600; color:var(--dark);"><label class="statement-select" hidden><input type="checkbox" value="${h.statementIndex}" data-entry="${encodeURIComponent(JSON.stringify(h))}" onchange="customerManager.updateSelectAllStatements(this)" aria-label="Select transaction"> Select</label>${this.escapeHtml(h.store || 'Store')}<br><small>Ref: ${this.escapeHtml(h.receiptRef || `ER-${h.id}`)}</small></td>
+                                        <td style="padding:10px; white-space:nowrap; color:#64748b;">${this.escapeHtml(h.timestamp || '')}</td>
                                         <td style="padding:10px; font-weight:500;">R ${parseFloat(h.total).toFixed(2)}</td>
                                         <td style="padding:10px; color:#0f766e;">R ${parseFloat(h.paid).toFixed(2)}</td>
                                         <td style="padding:10px;">${statusCell}</td>
                                         <td style="padding:10px; text-align:center;">
-                                            <button class="customer-add-btn" style="padding:4px 10px; font-size:12px; margin:0;" onclick="customerManager.viewTextReceipt('${h.store.replace(/'/g, "\\'")}', '${h.timestamp}', '${c.name.replace(/'/g, "\\'")}', ${h.total}, ${h.paid}, '${itemsJsonStr}', '${h.receiptRef || `ER-${h.id}`}')">
+                                            <button class="customer-add-btn" style="padding:4px 10px; font-size:12px; margin:0;" onclick="customerManager.viewTextReceipt(decodeURIComponent('${encodeURIComponent(h.store || '')}'), decodeURIComponent('${encodeURIComponent(h.timestamp || '')}'), decodeURIComponent('${encodeURIComponent(c.name || '')}'), ${Number(h.total) || 0}, ${Number(h.paid) || 0}, '${itemsJsonStr}', decodeURIComponent('${encodeURIComponent(h.receiptRef || `ER-${h.id}`)}'))">
                                                 <i class="fas fa-file-invoice"></i> Receipt
                                             </button>
                                             ${duplicateHistoryIndices.has(h.statementIndex) ? `<button type="button" class="statement-remove-duplicate" onclick="customerManager.removeDuplicateTransaction(${c.id}, ${h.statementIndex})" aria-label="Remove duplicate transaction and keep original" title="Remove duplicate transaction"><i class="fas fa-pencil-alt" aria-hidden="true"></i></button>` : ''}
@@ -1187,16 +1538,26 @@ class CustomerManager {
                     ? Number(c.depositPayments[c.depositPayments.length - 1].amount || 0).toFixed(2)
                     : '';
 
+                const requestedAt = Number(c.deletionRequestedAt);
+                const deletionPending = Number.isFinite(requestedAt) && requestedAt > 0;
+                const deletionDeadline = deletionPending ? requestedAt + 72 * 60 * 60 * 1000 : 0;
+                const customerContacts = [c.email, c.phone].filter(Boolean).map(value => this.escapeHtml(value)).join(' · ');
+
+                const customerPicture = typeof c.picture === 'string' && /^data:image\/jpeg;base64,/i.test(c.picture)
+                    ? `<img class="customer-summary-photo" src="${this.escapeHtml(c.picture)}" alt="" loading="lazy">`
+                    : '<i class="fas fa-user-circle" aria-hidden="true"></i>';
+
                 return `
                 <div class="customer-history-card">
                     <div class="customer-summary-row">
-                        <button type="button" class="customer-summary-name" aria-expanded="false" aria-controls="${view.id}-customer-details-${c.id}" onclick="customerManager.toggleCustomerDetails(this)"><i class="fas fa-user-circle"></i><b>${this.escapeHtml(c.name)}</b></button>
+                        <button type="button" class="customer-summary-name" aria-expanded="false" aria-controls="${view.id}-customer-details-${c.id}" onclick="customerManager.toggleCustomerDetails(this)">${customerPicture}<b>${this.escapeHtml(c.name)}</b></button>
                         <div class="customer-summary-balances">${Number(c.due || 0) > 0 ? `<span class="customer-balance-due">Due R ${Number(c.due).toFixed(2)}</span>` : Number(c.deposit || 0) > 0 ? `<span class="customer-balance-deposit">Deposit R ${Number(c.deposit).toFixed(2)}</span>` : '<span class="customer-balance-balanced">Balanced</span>'}</div>
-                        <div class="draft-actions" style="display:flex; gap:12px;">
-                            <i class="fas fa-check-circle action-icon-success" style="font-size:18px; cursor:pointer; color:#16a34a;" onclick="customerManager.useCustomer('${c.name.replace(/'/g, "\\'")}')" title="Load to active workspace"></i>
-                            <i class="fas fa-trash action-icon-danger" style="font-size:18px; cursor:pointer; color:#dc2626;" onclick="customerManager.deleteCustomer(${c.id})" title="Wipe account data completely"></i>
+                        <div class="customer-history-actions">
+                            <button type="button" class="customer-history-load" onclick="customerManager.useCustomer('${c.name.replace(/'/g, "\\'")}')" aria-label="Load ${this.escapeHtml(c.name)} to active workspace" title="Load to active workspace"><i class="fas fa-check-circle" aria-hidden="true"></i><span>Use customer</span></button>
+                            ${deletionPending ? `<div class="customer-delete-pending" role="group" aria-label="Customer deletion countdown"><span>Moves to Deleted customers in <strong class="customer-delete-countdown" data-deadline="${deletionDeadline}">${this.formatCustomerDeletionCountdown(deletionDeadline)}</strong></span><button type="button" class="customer-delete-cancel" onclick="customerManager.cancelCustomerDeletion(${c.id})">Cancel</button></div>` : `<button type="button" class="customer-history-delete" onclick="customerManager.deleteCustomer(${c.id})" aria-label="Delete ${this.escapeHtml(c.name)}" title="Schedule deletion"><i class="fas fa-trash" aria-hidden="true"></i><span>Delete</span></button>`}
                         </div>
                     </div>
+                    ${customerContacts ? `<div class="customer-contact-summary">${customerContacts}</div>` : ''}
                     <div id="${view.id}-customer-details-${c.id}" class="customer-details hidden">
                     <div class="customer-balance-controls">
                         <div><label for="${view.id}-due-${c.id}">Due amount (calculated)</label><input id="${view.id}-due-${c.id}" type="number" value="${Number(c.due || 0).toFixed(2)}" readonly></div>
@@ -1209,8 +1570,17 @@ class CustomerManager {
                 </div>`;
             }).join('')
             : '<p class="paragraph-small">No registered customers or transaction history found.</p>';
-        view.innerHTML = customerHistoryHtml;
+        const deletedCustomersHtml = `<section class="deleted-customers" aria-labelledby="${view.id}-deleted-customers-title">
+            <h4 id="${view.id}-deleted-customers-title">Deleted customers (${deletedCustomers.length})</h4>
+            ${deletedCustomers.length ? `<div class="deleted-customer-list">${deletedCustomers.map(customer => `<article class="deleted-customer-row"><strong>${this.escapeHtml(customer.name || 'Customer')}</strong><span>${[customer.email, customer.phone].filter(Boolean).map(value => this.escapeHtml(value)).join(' · ') || 'No contact details'}</span><small>Added ${this.escapeHtml(customer.deletedAt ? new Date(customer.deletedAt).toLocaleString() : 'date unavailable')}</small></article>`).join('')}</div>` : '<p class="paragraph-small">No deleted customers.</p>'}
+        </section>`;
+        view.innerHTML = `${customerHistoryHtml}${deletedCustomersHtml}`;
         });
+        this.updateCustomerDeletionCountdowns();
+        this.syncCustomerDeletionTimer(customers.some(customer => {
+            const requestedAt = Number(customer.deletionRequestedAt);
+            return Number.isFinite(requestedAt) && requestedAt > 0;
+        }));
     }
     toggleStatementShare(button) {
         const menu = button.parentElement.querySelector('.statement-share-menu');
@@ -1488,6 +1858,12 @@ class CustomerManager {
         const list = document.getElementById('profileCustomerHistoryScreen');
         list.hidden = !list.hidden;
         button.setAttribute('aria-expanded', String(!list.hidden));
+        if (!list.hidden) {
+            list.scrollTop = 0;
+            list.querySelector?.('.profile-customer-screen-close')?.focus?.();
+        } else {
+            document.querySelector?.('.account-customer-toggle')?.focus?.();
+        }
     }
     toggleCustomerDetails(button) {
         const details = document.getElementById(button.getAttribute('aria-controls'));
@@ -1506,12 +1882,110 @@ class CustomerManager {
     }
     
     deleteCustomer(id) {
-        if (!confirm("Are you sure you want to drop this account summary records from local indexing logs?")) return;
-        let customers = this.getSavedCustomers();
-        customers = customers.filter(c => c.id !== id);
+        const customers = this.getSavedCustomers();
+        const customer = customers.find(item => String(item.id) === String(id));
+        if (!customer) return alert('This customer is no longer available.');
+        if (Number(customer.deletionRequestedAt) > 0) return alert('This customer already has a deletion countdown. Cancel it to keep the account.');
+        if (!confirm(`Keep ${customer.name} active for 72 hours, then move it to Deleted customers? You can cancel before the countdown ends.`)) return;
+        customer.deletionRequestedAt = Date.now();
         this.setSavedCustomers(customers);
         this.renderCustomersList();
         this.renderCustomerSuggestions();
+        alert(`${customer.name} is scheduled to move to Deleted customers in 72 hours. You can cancel the countdown anytime.`);
+    }
+
+    cancelCustomerDeletion(id) {
+        this.processCustomerDeletionQueue();
+        const customers = this.getSavedCustomers();
+        const customer = customers.find(item => String(item.id) === String(id));
+        if (!customer || !(Number(customer.deletionRequestedAt) > 0)) return alert('This customer has no pending deletion.');
+        delete customer.deletionRequestedAt;
+        this.setSavedCustomers(customers);
+        this.renderCustomersList();
+        this.renderCustomerSuggestions();
+        alert(`Deletion canceled for ${customer.name}.`);
+    }
+
+    downloadCustomerStatement(id) {
+        const customer = this.getSavedCustomers().find(item => String(item.id) === String(id));
+        if (!customer) return alert('This customer is no longer available. Refresh the customer list.');
+        const history = Array.isArray(customer.history) ? customer.history.slice() : [];
+        const legacyPayments = (Array.isArray(customer.depositPayments) ? customer.depositPayments : [])
+            .filter(payment => !payment.historyId)
+            .map(payment => ({ type: 'payment', amount: payment.amount, method: payment.method, timestamp: payment.timestamp, legacy: true }));
+        const entries = history.concat(legacyPayments)
+            .sort((first, second) => (Date.parse(second.timestamp) || 0) - (Date.parse(first.timestamp) || 0));
+        if (!entries.length) return alert('There is no transaction history to download.');
+
+        const escape = value => this.escapeHtml(value == null ? '' : value);
+        const rows = entries.map(entry => {
+            if (entry.type === 'payment') {
+                const amount = Number(entry.amount || entry.paid || 0);
+                const remainingDue = entry.remainingDue == null ? null : Number(entry.remainingDue);
+                return `<tr>
+                    <td>${escape(entry.timestamp || 'Not recorded')}</td>
+                    <td>Deposit payment${entry.legacy ? ' (earlier record)' : ''}<small>${escape(entry.method || 'Not specified')}</small></td>
+                    <td>—</td>
+                    <td>R ${amount.toFixed(2)}</td>
+                    <td>${remainingDue == null ? '—' : `R ${remainingDue.toFixed(2)}`}</td>
+                </tr>`;
+            }
+            const total = Number(entry.total) || 0;
+            const paid = Number(entry.paid) || 0;
+            const due = entry.remainingDue == null ? Math.max(0, total - paid) : Number(entry.remainingDue) || 0;
+            const items = (Array.isArray(entry.items) ? entry.items : []).map(item =>
+                `<li>${escape(item.name || 'Item')} × ${Number(item.qty) || 0} — R ${((Number(item.price) || 0) * (Number(item.qty) || 0)).toFixed(2)}</li>`
+            ).join('');
+            return `<tr>
+                <td>${escape(entry.timestamp || 'Not recorded')}</td>
+                <td>Sale<small>${escape(entry.store || 'Store')}${entry.receiptRef || entry.id ? ` · Ref ${escape(entry.receiptRef || `ER-${entry.id}`)}` : ''}<ul>${items || '<li>No item details</li>'}</ul></small></td>
+                <td>R ${total.toFixed(2)}</td>
+                <td>R ${paid.toFixed(2)}</td>
+                <td>R ${due.toFixed(2)}</td>
+            </tr>`;
+        });
+
+        const reportTitle = `${escape(customer.name || 'Customer')} — Transaction statement`;
+        const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${reportTitle}</title>
+<style>
+    *{box-sizing:border-box}body{margin:0;padding:24px;background:#f1f5f9;color:#172033;font:14px/1.5 Arial,sans-serif}
+    main{max-width:1000px;margin:auto;padding:28px;background:#fff;border:1px solid #e2e8f0;border-radius:12px}
+    h1{margin:0 0 4px;font-size:24px}p{margin:0 0 20px;color:#64748b}
+    .table-wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;min-width:680px}
+    th,td{padding:12px;text-align:left;vertical-align:top;border-bottom:1px solid #e2e8f0}
+    th{background:#f8fafc;color:#334155;white-space:nowrap}td small{display:block;margin-top:4px;color:#64748b}
+    ul{margin:6px 0 0;padding-left:18px}li{margin:2px 0}
+    @media(max-width:600px){body{padding:0}main{padding:18px 12px;border:0;border-radius:0}h1{font-size:20px}}
+    @media print{body{padding:0;background:#fff}main{max-width:none;padding:0;border:0}th{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+</style>
+</head>
+<body>
+<main>
+    <h1>${reportTitle}</h1>
+    <p>Transaction history and deposit payments · Generated ${escape(new Date().toLocaleString())}</p>
+    <div class="table-wrap">
+        <table>
+            <thead><tr><th>Date</th><th>Type and details</th><th>Total</th><th>Paid / payment</th><th>Due after entry</th></tr></thead>
+            <tbody>${rows.join('')}</tbody>
+        </table>
+    </div>
+</main>
+</body>
+</html>`;
+        const blobUrl = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
+        const link = document.createElement('a');
+        const filename = String(customer.name || 'customer').trim().replace(/[^a-z0-9_-]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'customer';
+        link.href = blobUrl;
+        link.download = `${filename}-transaction-statement.html`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
     }
 
     async viewTextReceipt(store, date, client, total, paid, itemsUrlEncoded, receiptRef = `ER-${Date.now()}`) {
@@ -1531,38 +2005,118 @@ class CustomerManager {
             change: (Number(paid) || 0) - (Number(total) || 0)
         };
         const hasShortReference = /^\d{8}-\d{3,}$/.test(String(receiptRef));
-        const receiptLink = hasShortReference ? '' : window.createReceiptShareLink(receiptPayload);
-        let rowsHtml = items.map(i => `
-            <div style="display:flex; justify-content:space-between; font-family:monospace; font-size:13px; margin-bottom:4px; color:#334155;">
-                <span>${i.name} (x${i.qty})</span>
-                <span>R ${(parseFloat(i.price) * parseInt(i.qty)).toFixed(2)}</span>
+        let receiptLink = window.createReceiptShareLink(receiptPayload, hasShortReference);
+        const safeMoney = value => (Number(value) || 0).toFixed(2);
+        const rowsHtml = items.map(item => `
+            <div class="text-receipt-line">
+                <span>${this.escapeHtml(item.name || 'Item')} <small>× ${Number(item.qty) || 0}</small></span>
+                <strong>R ${safeMoney((Number(item.price) || 0) * (Number(item.qty) || 0))}</strong>
             </div>
         `).join('');
-
+        const previousFocus = document.activeElement;
         const container = document.createElement('div');
-        container.style.position = 'fixed';
-        container.style.top = '0'; container.style.left = '0'; container.style.width = '100vw'; container.style.height = '100vh';
-        container.style.background = 'rgba(15, 23, 42, 0.6)'; container.style.display = 'flex'; container.style.justifyContent = 'center';
-        container.style.alignItems = 'center'; container.style.zIndex = '999999'; container.id = 'tempTextReceiptModal';
-
+        container.id = 'tempTextReceiptModal';
+        container.className = 'modal text-receipt-modal';
+        container.style.display = 'flex';
+        container.setAttribute('role', 'presentation');
+        container.tabIndex = -1;
         container.innerHTML = `
-            <div style="background:white; padding:24px; border-radius:16px; width:92%; max-width:380px; box-shadow:0 20px 25px -5px rgba(0,0,0,0.1), 0 10px 10px -5px rgba(0,0,0,0.04);">
-                <h3 style="text-align:center; margin:0 0 4px 0; font-family:sans-serif; color:var(--dark); font-size:20px;">${store}</h3>
-                <p style="text-align:center; font-size:12px; color:#64748b; margin:0 0 16px 0;">${date}</p>
-                <p style="text-align:center; font-size:12px; font-family:monospace;">Receipt Ref: ${receiptRef}</p>
-                <div style="border-bottom:1px dashed #cbd5e1; margin-bottom:12px;"></div>
-                <p style="font-size:13.5px; margin:0 0 12px 0; color:#1e293b;"><b>CUSTOMER:</b> ${client}</p>
-                <div style="margin-bottom:12px;">${rowsHtml}</div>
-                <div style="border-bottom:1px dashed #cbd5e1; margin-bottom:12px;"></div>
-                <div style="display:flex; justify-content:space-between; font-weight:bold; font-size:15px; margin-bottom:6px; color:var(--dark);"><span>TOTAL BILL</span><span>R ${parseFloat(total).toFixed(2)}</span></div>
-                <div style="display:flex; justify-content:space-between; font-size:14px; color:#475569; margin-bottom:18px;"><span>AMOUNT PAID</span><span>R ${parseFloat(paid).toFixed(2)}</span></div>
-                <div id="text-receipt-qr" style="display:flex;justify-content:center;margin:12px 0 4px;"></div>
-                <p style="text-align:center;font-size:11px;color:#475569;">SCAN TO VIEW CUSTOMER RECEIPT</p>
-                <button class="btn-danger" style="width:100%; padding:10px; border-radius:8px; font-weight:600; cursor:pointer; margin:0;" onclick="document.getElementById('tempTextReceiptModal').remove()">Close Statement Snapshot</button>
+            <section class="text-receipt-dialog" role="dialog" aria-modal="true" aria-labelledby="text-receipt-title">
+                <header class="text-receipt-header">
+                    <div>
+                        <p class="text-receipt-eyebrow">RECEIPT SNAPSHOT</p>
+                        <h2 id="text-receipt-title">${this.escapeHtml(store || 'Store')}</h2>
+                        <p>${this.escapeHtml(date || 'Date not recorded')} · Ref ${this.escapeHtml(receiptRef)}</p>
+                    </div>
+                    <button type="button" class="text-receipt-close close-modal" aria-label="Close receipt"><i class="fas fa-times" aria-hidden="true"></i></button>
+                </header>
+                <div class="text-receipt-scroll" id="text-receipt-content">
+                    <div class="text-receipt-customer"><span>Customer</span><strong>${this.escapeHtml(client || 'Guest')}</strong></div>
+                    <div class="text-receipt-lines">${rowsHtml || '<p class="paragraph-small">No item details available.</p>'}</div>
+                    <div class="text-receipt-totals">
+                        <p><span>Total bill</span><strong>R ${safeMoney(total)}</strong></p>
+                        <p><span>Amount paid</span><strong>R ${safeMoney(paid)}</strong></p>
+                        <p><span>${Number(paid) >= Number(total) ? 'Change / deposit' : 'Amount due'}</span><strong>R ${safeMoney(Math.abs((Number(paid) || 0) - (Number(total) || 0)))}</strong></p>
+                    </div>
+                    <div id="text-receipt-qr" class="text-receipt-qr" aria-live="polite"></div>
+                    <p class="text-receipt-qr-caption">Scan to view this receipt</p>
+                </div>
+                <footer class="text-receipt-footer">
+                    <div class="text-receipt-link-row">
+                        <input type="url" id="text-receipt-link" aria-label="Shareable receipt link" readonly>
+                        <button type="button" class="btn-secondary text-receipt-copy"><i class="fas fa-link" aria-hidden="true"></i> Copy link</button>
+                    </div>
+                    <div class="text-receipt-actions">
+                        <button type="button" class="btn-primary text-receipt-share"><i class="fas fa-share-alt" aria-hidden="true"></i> Share</button>
+                        <button type="button" class="btn-primary text-receipt-download"><i class="fas fa-file-pdf" aria-hidden="true"></i> Download PDF</button>
+                        <button type="button" class="btn-secondary text-receipt-close-action">Close</button>
+                    </div>
+                    <p class="text-receipt-status" aria-live="polite"></p>
+                </footer>
             </div>
         `;
+        const existingReceipt = document.getElementById('tempTextReceiptModal');
+        if (existingReceipt) {
+            if (typeof window.closeTextReceipt === 'function') window.closeTextReceipt();
+            else existingReceipt.remove();
+        }
         document.body.appendChild(container);
+        const shareLinkInput = container.querySelector('#text-receipt-link');
+        const status = container.querySelector('.text-receipt-status');
         const qrContainer = container.querySelector('#text-receipt-qr');
+        const close = () => {
+            document.removeEventListener('keydown', handleKeydown);
+            container.remove();
+            if (window.closeTextReceipt === close) delete window.closeTextReceipt;
+            previousFocus?.focus?.();
+        };
+        const handleKeydown = event => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                close();
+            }
+        };
+        window.closeTextReceipt = close;
+        container.querySelectorAll('.text-receipt-close, .text-receipt-close-action').forEach(button => button.addEventListener('click', close));
+        container.addEventListener('click', event => {
+            if (event.target === container) close();
+        });
+        document.addEventListener('keydown', handleKeydown);
+        container.querySelector('.text-receipt-copy').addEventListener('click', async () => {
+            const link = receiptLink || window.createReceiptShareLink(receiptPayload, true);
+            shareLinkInput.value = link;
+            try {
+                await navigator.clipboard.writeText(link);
+                status.textContent = 'Receipt link copied.';
+            } catch (error) {
+                console.error('Could not copy the saved receipt link.', error);
+                shareLinkInput.focus();
+                shareLinkInput.select();
+                status.textContent = 'Clipboard unavailable. The link is selected so you can copy it.';
+            }
+        });
+        container.querySelector('.text-receipt-share').addEventListener('click', async () => {
+            const link = receiptLink || window.createReceiptShareLink(receiptPayload, true);
+            shareLinkInput.value = link;
+            try {
+                if (typeof navigator.share !== 'function') {
+                    await navigator.clipboard.writeText(link);
+                    status.textContent = 'Sharing is unavailable here; receipt link copied instead.';
+                    return;
+                }
+                await navigator.share({ title: `Receipt ${receiptRef}`, text: `${store} receipt for ${client}`, url: link });
+                status.textContent = 'Receipt shared.';
+            } catch (error) {
+                if (error.name === 'AbortError') return;
+                console.error('Could not share the saved receipt.', error);
+                shareLinkInput.focus();
+                shareLinkInput.select();
+                status.textContent = 'Could not open sharing. Copy the selected receipt link instead.';
+            }
+        });
+        container.querySelector('.text-receipt-download').addEventListener('click', () => this.downloadTextReceiptPdf(receiptPayload, status));
+        container.querySelector('.text-receipt-close').focus();
+        shareLinkInput.value = receiptLink;
         if (hasShortReference) {
             qrContainer.textContent = 'Preparing short receipt link...';
             try {
@@ -1570,12 +2124,14 @@ class CustomerManager {
                     throw new Error('The receipt sharing service is unavailable.');
                 }
                 await window.easyReceiptPublishReceipt(receiptPayload, true);
-                const link = window.createReceiptShareLink(receiptPayload);
-                const qr = new QRious({ element: document.createElement('canvas'), value: link, size: 200, level: 'L', padding: 12 });
+                receiptLink = window.createReceiptShareLink(receiptPayload);
+                shareLinkInput.value = receiptLink;
+                const qr = new QRious({ element: document.createElement('canvas'), value: receiptLink, size: 200, level: 'L', padding: 12 });
                 qrContainer.replaceChildren(qr.canvas);
             } catch (error) {
                 console.error('Could not publish the saved customer receipt link.', error);
-                qrContainer.textContent = 'Short link unavailable. Sign in and enable Cloud storage.';
+                qrContainer.textContent = 'Short link unavailable. The receipt link below is still shareable.';
+                status.textContent = 'Could not create a short link. The shareable receipt link is ready below.';
             }
             return;
         }
@@ -1585,6 +2141,77 @@ class CustomerManager {
         } catch (error) {
             console.error('Could not generate the saved receipt QR code.', error);
             qrContainer.textContent = 'QR code unavailable. Share the receipt link instead.';
+        }
+    }
+    downloadTextReceiptPdf(receiptPayload, status) {
+        if (!window.jspdf?.jsPDF) {
+            status.textContent = 'PDF download is unavailable because the PDF service did not load.';
+            return;
+        }
+        try {
+            const { jsPDF } = window.jspdf;
+            const pdf = new jsPDF({ unit: 'mm', format: 'a4' });
+            const pageWidth = pdf.internal.pageSize.getWidth();
+            const pageHeight = pdf.internal.pageSize.getHeight();
+            const margin = 16;
+            const contentWidth = pageWidth - margin * 2;
+            let y = 20;
+            const ensureSpace = height => {
+                if (y + height > pageHeight - margin) {
+                    pdf.addPage();
+                    y = margin;
+                }
+            };
+            const addWrapped = (text, x, maxWidth, lineHeight = 5) => {
+                const lines = pdf.splitTextToSize(String(text || ''), maxWidth);
+                ensureSpace(lines.length * lineHeight);
+                pdf.text(lines, x, y);
+                y += lines.length * lineHeight;
+            };
+            const date = receiptPayload.createdAt ? new Date(receiptPayload.createdAt).toLocaleString() : 'Not recorded';
+            pdf.setFont('helvetica', 'bold');
+            pdf.setFontSize(18);
+            addWrapped(receiptPayload.store || 'Receipt', margin, contentWidth, 8);
+            pdf.setFont('helvetica', 'normal');
+            pdf.setFontSize(10);
+            addWrapped(`Receipt reference: ${receiptPayload.id}`, margin, contentWidth);
+            addWrapped(`Date: ${date}`, margin, contentWidth);
+            addWrapped(`Customer: ${receiptPayload.customer || 'Guest'}`, margin, contentWidth);
+            y += 3;
+            pdf.setDrawColor(203, 213, 225);
+            pdf.line(margin, y, pageWidth - margin, y);
+            y += 7;
+            pdf.setFont('helvetica', 'bold');
+            addWrapped('Items', margin, contentWidth);
+            pdf.setFont('helvetica', 'normal');
+            (Array.isArray(receiptPayload.items) ? receiptPayload.items : []).forEach(item => {
+                const qty = Number(item.qty) || 0;
+                const amount = (Number(item.price) || 0) * qty;
+                const lines = pdf.splitTextToSize(`${item.name || 'Item'} x${qty}`, contentWidth - 36);
+                const lineHeight = 5;
+                ensureSpace(lines.length * lineHeight + 3);
+                pdf.text(lines, margin, y);
+                pdf.text(`R ${amount.toFixed(2)}`, pageWidth - margin, y, { align: 'right' });
+                y += lines.length * lineHeight + 3;
+            });
+            y += 2;
+            ensureSpace(28);
+            pdf.line(margin, y, pageWidth - margin, y);
+            y += 7;
+            pdf.setFont('helvetica', 'bold');
+            pdf.text(`Total: R ${(Number(receiptPayload.total) || 0).toFixed(2)}`, pageWidth - margin, y, { align: 'right' });
+            y += 6;
+            pdf.setFont('helvetica', 'normal');
+            pdf.text(`Paid: R ${(Number(receiptPayload.paid) || 0).toFixed(2)}`, pageWidth - margin, y, { align: 'right' });
+            y += 6;
+            const balanceLabel = Number(receiptPayload.change) >= 0 ? 'Change / deposit' : 'Amount due';
+            pdf.text(`${balanceLabel}: R ${Math.abs(Number(receiptPayload.change) || 0).toFixed(2)}`, pageWidth - margin, y, { align: 'right' });
+            const safeId = String(receiptPayload.id || 'receipt').replace(/[^a-z0-9_-]+/gi, '-');
+            pdf.save(`receipt-${safeId}.pdf`);
+            status.textContent = 'Receipt PDF downloaded.';
+        } catch (error) {
+            console.error('Could not download the saved receipt PDF.', error);
+            status.textContent = `PDF download failed: ${error.message}`;
         }
     }
 }
@@ -3357,6 +3984,7 @@ function closeTopmostAppLayer() {
             case 'authModal': authManager.closeAuthModal(); break;
             case 'receiptEmailModal': closeReceiptEmail(); break;
             case 'receiptImageModal': modal.style.display = 'none'; break;
+            case 'tempTextReceiptModal': window.closeTextReceipt?.(); break;
             case 'storeItemModal': window.closeStoreItemModal?.(); break;
             case 'phoneModal': modal.style.display = 'none'; break;
             case 'login': modal.style.display = 'none'; break;
@@ -3411,6 +4039,7 @@ document.addEventListener('click', function (e) {
     if (modalId === 'saleWorkspaceModal') return stockManager.closeSaleWorkspace();
     if (modalId === 'shareOptionsModal') return closeShareOptions();
     if (modalId === 'authModal') return authManager.closeAuthModal();
+    if (modalId === 'tempTextReceiptModal') return window.closeTextReceipt?.();
     if (modalId === 'receiptEmailModal') return closeReceiptEmail();
     e.target.style.display = 'none';
     e.target.classList.add('hidden');
@@ -3990,6 +4619,15 @@ function openView(type, draftId) {
 
 const orderingSelection = new Map();
 
+function formatOrderItemsForText(items) {
+    return items.map(item => {
+        const name = String(item.name || '').trim();
+        if (!name) return '';
+        const quantity = Math.max(1, parseInt(item.qty, 10) || 1);
+        return `${name} ${quantity}`;
+    }).filter(Boolean).join('\n');
+}
+
 function getSelectedOrderingItems() {
     const prices = inventoryPriceManager.getAutoPrices();
     return Array.from(orderingSelection, ([key, qty]) => {
@@ -4057,7 +4695,7 @@ window.searchOrderingItems = function() {
 };
 
 window.copySelectedOrderingItems = async function() {
-    const text = getSelectedOrderingItems().map(item => `${item.name} | Qty: ${item.qty}`).join('\n');
+    const text = formatOrderItemsForText(getSelectedOrderingItems());
     if (!text) return alert('Select at least one ordering item first.');
     try {
         await navigator.clipboard.writeText(text);
@@ -4068,7 +4706,7 @@ window.copySelectedOrderingItems = async function() {
 };
 
 window.shareSelectedOrderingItems = async function() {
-    const text = getSelectedOrderingItems().map(item => `${item.name} | Qty: ${item.qty}`).join('\n');
+    const text = formatOrderItemsForText(getSelectedOrderingItems());
     if (!text) return alert('Select at least one ordering item first.');
     if (navigator.share) {
         try {
@@ -4460,6 +5098,150 @@ window.downloadReceiptText = function() {
     URL.revokeObjectURL(link.href);
 };
 
+window.createReceiptHtmlDocument = function(payload, receiptLink = '') {
+    if (!payload || !Array.isArray(payload.items)) return '';
+    const link = receiptLink || window.getReceiptHtmlShareLink(payload);
+    const escape = value => String(value ?? '').replace(/[&<>"']/g, character => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    })[character]);
+    const money = value => (Number(value) || 0).toFixed(2);
+    const items = payload.items.map(item => {
+        item = item || {};
+        const quantity = Math.max(0, Number(item.qty) || 0);
+        const price = Math.max(0, Number(item.price) || 0);
+        return `<tr><td>${escape(item.name || 'Item')}</td><td>${quantity}</td><td>R ${money(price)}</td><td>R ${money(price * quantity)}</td></tr>`;
+    }).join('');
+    const total = Number(payload.total) || 0;
+    const subtotal = Number(payload.subtotal) || 0;
+    const discount = Number(payload.discount) || 0;
+    const tax = Number(payload.tax) || 0;
+    const paid = Number(payload.paid) || 0;
+    const balance = Number.isFinite(Number(payload.change)) ? Number(payload.change) : paid - total;
+    const balanceLabel = balance >= 0 ? 'Change / deposit' : 'Amount due';
+    const createdAt = payload.createdAt && !Number.isNaN(Date.parse(payload.createdAt))
+        ? new Date(payload.createdAt).toLocaleString() : 'Not recorded';
+    return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Receipt ${escape(payload.id || '')}</title>
+<style>
+    *{box-sizing:border-box}body{margin:0;padding:24px;background:#f1f5f9;color:#172033;font:14px/1.5 Arial,sans-serif}
+    main{max-width:760px;margin:auto;padding:28px;background:#fff;border:1px solid #e2e8f0;border-radius:12px}
+    h1{margin:0 0 4px;font-size:24px}header p{margin:0 0 18px;color:#64748b}
+    .customer{padding:12px;margin:0 0 16px;border-radius:8px;background:#f8fafc}
+    table{width:100%;border-collapse:collapse}th,td{padding:10px;text-align:left;border-bottom:1px solid #e2e8f0}
+    th{background:#f8fafc;color:#334155}td:nth-child(n+2),th:nth-child(n+2){text-align:right;white-space:nowrap}
+    .totals{max-width:360px;margin:18px 0 0 auto}.totals p{display:flex;justify-content:space-between;gap:12px;margin:7px 0}
+    .link{margin-top:22px;overflow-wrap:anywhere;color:#0f766e}
+    @media(max-width:600px){body{padding:0}main{padding:18px 12px;border:0;border-radius:0}h1{font-size:20px}th,td{padding:8px 5px;font-size:12px}}
+    @media print{body{padding:0;background:#fff}main{max-width:none;padding:0;border:0}}
+</style>
+</head>
+<body>
+<main>
+    <header><h1>${escape(payload.store || 'Receipt')}</h1><p>Receipt ${escape(payload.id || '')} · ${escape(createdAt)}</p></header>
+    <p class="customer"><strong>Customer:</strong> ${escape(payload.customer || 'Guest')}</p>
+    <table><thead><tr><th>Item</th><th>Qty</th><th>Price</th><th>Amount</th></tr></thead><tbody>${items || '<tr><td colspan="4">No item details available.</td></tr>'}</tbody></table>
+    <section class="totals">
+        ${subtotal ? `<p><span>Subtotal</span><strong>R ${money(subtotal)}</strong></p>` : ''}
+        ${discount ? `<p><span>Discount</span><strong>− R ${money(discount)}</strong></p>` : ''}
+        ${tax ? `<p><span>Tax</span><strong>R ${money(tax)}</strong></p>` : ''}
+        <p><span>Total bill</span><strong>R ${money(total)}</strong></p>
+        <p><span>Amount paid</span><strong>R ${money(paid)}</strong></p>
+        <p><span>${balanceLabel}</span><strong>R ${money(Math.abs(balance))}</strong></p>
+    </section>
+    ${link ? `<p class="link">Online receipt: <a href="${escape(link)}">${escape(link)}</a></p>` : ''}
+</main>
+</body>
+</html>`;
+};
+
+window.getReceiptHtmlShareLink = function(payload) {
+    try {
+        return window.getReceiptShareLink?.() || window.createReceiptShareLink(payload, true);
+    } catch (error) {
+        console.warn('Online receipt link unavailable; continuing with the HTML file.', error);
+        return '';
+    }
+};
+
+window.downloadReceiptHtml = function(payload = window.getReceiptSharePayload()) {
+    if (!payload || !Array.isArray(payload.items)) {
+        alert('No receipt is available to download.');
+        return false;
+    }
+    try {
+        const receiptLink = window.getReceiptHtmlShareLink(payload);
+        const html = window.createReceiptHtmlDocument(payload, receiptLink);
+        const blobUrl = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
+        const fileId = String(payload.id || Date.now()).replace(/[^a-z0-9_-]+/gi, '-');
+        const link = document.createElement('a');
+        link.href = blobUrl;
+        link.download = `receipt-${fileId}.html`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+        return true;
+    } catch (error) {
+        console.error('Receipt HTML download failed:', error);
+        alert('Could not download the HTML receipt. Please try again.');
+        return false;
+    }
+};
+
+window.shareReceiptHtml = async function(payload = window.getReceiptSharePayload()) {
+    if (!payload || !Array.isArray(payload.items)) return alert('No receipt is available to share.');
+    let downloaded = false;
+    try {
+        const receiptLink = window.getReceiptHtmlShareLink(payload);
+        const fileId = String(payload.id || Date.now()).replace(/[^a-z0-9_-]+/gi, '-');
+        const file = typeof File === 'function'
+            ? new File([window.createReceiptHtmlDocument(payload, receiptLink)], `receipt-${fileId}.html`, { type: 'text/html' })
+            : null;
+        const shareData = {
+            title: `Receipt ${payload.id || ''}`,
+            text: `Receipt from ${payload.store || 'Easy Receipt'}${receiptLink ? ` · ${receiptLink}` : ''}`,
+            ...(receiptLink ? { url: receiptLink } : {}),
+            ...(file ? { files: [file] } : {})
+        };
+        if (typeof navigator.share === 'function') {
+            const canShareFile = file && typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] });
+            if (canShareFile) {
+                await navigator.share(shareData);
+                return;
+            }
+            if (receiptLink) {
+                await navigator.share({ title: shareData.title, text: shareData.text, url: receiptLink });
+                downloaded = !!file && window.downloadReceiptHtml(payload);
+                alert(downloaded
+                    ? 'The receipt link was shared and the HTML file was downloaded for attaching.'
+                    : 'The receipt link was shared. Use Download HTML to share the file itself.');
+                return;
+            }
+        }
+        downloaded = window.downloadReceiptHtml(payload);
+        if (!downloaded) return;
+        if (receiptLink && navigator.clipboard?.writeText) {
+            try {
+                await navigator.clipboard.writeText(receiptLink);
+                alert('HTML receipt downloaded and the online link copied. Attach the HTML file to share it.');
+            } catch (error) {
+                console.error('Could not copy the online receipt link.', error);
+                window.prompt('Copy the online receipt link:', receiptLink);
+            }
+            return;
+        }
+        alert('HTML receipt downloaded. Attach the file to share it.');
+    } catch (error) {
+        if (error.name === 'AbortError') return;
+        console.error('Receipt HTML sharing failed:', error);
+        if (!downloaded && window.downloadReceiptHtml(payload)) alert('Could not open sharing. The HTML receipt was downloaded instead.');
+    }
+};
+
 window.shareReceiptPng = async function() {
     const receipt = document.getElementById('receipt-box');
     if (!receipt) return alert('No receipt is available to share.');
@@ -4601,7 +5383,7 @@ window.getCurrentOrderText = function() {
         if (existing) existing.qty += qty;
         else itemsByName.set(key, { name, qty });
     });
-    return Array.from(itemsByName.values()).map(item => `${item.name} | Qty: ${item.qty}`).join('\n');
+    return formatOrderItemsForText(Array.from(itemsByName.values()));
 };
 
 window.copyCurrentOrder = async function() {
@@ -4653,6 +5435,8 @@ window.openShareOptions = function() {
             <button class="btn-secondary" onclick="copyReceiptText(); document.getElementById('shareOptionsModal').remove()"><i class="fas fa-copy"></i> Copy Text</button>
             <button class="btn-primary" onclick="shareReceiptPng(); document.getElementById('shareOptionsModal').remove()"><i class="fas fa-image"></i> Share Original PNG</button>
             <button class="btn-primary" onclick="shareReceiptPdf(); document.getElementById('shareOptionsModal').remove()"><i class="fas fa-file-pdf"></i> Share as PDF</button>
+            <button class="btn-primary" onclick="shareReceiptHtml(); document.getElementById('shareOptionsModal').remove()"><i class="fas fa-code"></i> Share as HTML</button>
+            <button class="btn-secondary" onclick="downloadReceiptHtml(); document.getElementById('shareOptionsModal').remove()"><i class="fas fa-download"></i> Download HTML</button>
             <button class="btn-secondary" onclick="downloadReceiptText(); document.getElementById('shareOptionsModal').remove()"><i class="fas fa-file-lines"></i> Download TXT</button>
             <button class="btn-primary" onclick="window.downloadReceipt(); document.getElementById('shareOptionsModal').remove()"><i class="fas fa-download"></i> Download</button>
         </div>
@@ -4772,9 +5556,9 @@ window.finishReceipt = async function() {
 };
 
 window.addEventListener('load', () => {
-    const SHARE_ACTIONS = new Set(['shareReceiptAction', 'shareReceiptTelegram', 'shareReceiptPng', 'shareReceiptPdf',
+    const SHARE_ACTIONS = new Set(['shareReceiptAction', 'shareReceiptTelegram', 'shareReceiptPng', 'shareReceiptPdf', 'shareReceiptHtml',
         'shareReceiptNative', 'shareReceiptText', 'sendReceiptByEmail']);
-    ['downloadReceipt', 'downloadReceiptText', 'printReceiptOnly', 'shareReceiptAction', 'shareReceiptTelegram',
+    ['downloadReceipt', 'downloadReceiptText', 'downloadReceiptHtml', 'printReceiptOnly', 'shareReceiptAction', 'shareReceiptTelegram',
         'shareReceiptPng', 'shareReceiptPdf', 'shareReceiptNative', 'shareReceiptText', 'sendReceiptByEmail',
         'copyReceiptLink', 'copyReceiptText'].forEach(name => {
         const original = window[name];

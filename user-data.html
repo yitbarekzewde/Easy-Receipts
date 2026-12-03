@@ -49,7 +49,7 @@
 <script>
 (() => {
   "use strict";
-  const keys = ["p3_pos_snapshots","p3_pos_drafts","p3_pos_deleted_drafts","p3_saved_customers","activityLog","p3_user_profile","currentUser","p3_app_settings"];
+  const keys = ["p3_pos_snapshots","p3_pos_drafts","p3_pos_deleted_drafts","p3_saved_customers","p3_deleted_customers","activityLog","p3_user_profile","currentUser","p3_app_settings"];
   const $ = id => document.getElementById(id);
   const read = (key, fallback) => { try { const value = JSON.parse(localStorage.getItem(key)); return value == null ? fallback : value; } catch (error) { console.warn("Could not read " + key, error); return fallback; } };
   const list = key => { const value = read(key, []); return Array.isArray(value) ? value : []; };
@@ -61,7 +61,7 @@
   const paid = row => Number(row.paid || 0) + Number(row.online || 0);
   let data;
   function load() {
-    data = { receipts:list("p3_pos_snapshots"), drafts:list("p3_pos_drafts"), deleted:list("p3_pos_deleted_drafts"), customers:list("p3_saved_customers"), activity:list("activityLog"), profile:read("p3_user_profile",{}), user:read("currentUser",{}), settings:read("p3_app_settings",{}) };
+    data = { receipts:list("p3_pos_snapshots"), drafts:list("p3_pos_drafts"), deleted:list("p3_pos_deleted_drafts"), customers:list("p3_saved_customers"), deletedCustomers:list("p3_deleted_customers"), activity:list("activityLog"), profile:read("p3_user_profile",{}), user:read("currentUser",{}), settings:read("p3_app_settings",{}) };
     renderProfile(); renderStats(); renderReceipts(); renderCustomers(); renderDrafts(); renderDeleted(); renderShared(); renderActivity();
   }
   function identityMatches(entry) {
@@ -91,7 +91,8 @@
   function renderCustomers() {
     const query=($("[data-filter='customers']")?.value||"").trim().toLowerCase();
     const receipts=data.receipts, rows=data.customers.filter(c=>matches(c,query));
-    $("customerRows").innerHTML=rows.map(c=>{const history=Array.isArray(c.history)?c.history:receipts.filter(r=>String(r.client||"").toLowerCase()===String(c.name||"").toLowerCase());const spent=history.reduce((s,r)=>s+total(r),0);return `<article class="customer"><h3>${esc(c.name||"Unnamed customer")}</h3><p>${esc(c.email||c.phone||"No contact details")}</p><p><b>${history.length}</b> transaction${history.length===1?"":"s"} · <b>${money(spent)}</b> recorded</p><p>Balance: <b>${money(c.balance||c.totalDue||0)}</b></p></article>`;}).join(""); $("customerEmpty").hidden=rows.length>0;
+    const archived=data.deletedCustomers.filter(c=>matches(c,query));
+    $("customerRows").innerHTML=rows.map(c=>{const history=Array.isArray(c.history)?c.history:receipts.filter(r=>String(r.client||"").toLowerCase()===String(c.name||"").toLowerCase());const spent=history.reduce((s,r)=>s+total(r),0);return `<article class="customer"><h3>${esc(c.name||"Unnamed customer")}</h3><p>${esc(c.email||c.phone||"No contact details")}</p><p><b>${history.length}</b> transaction${history.length===1?"":"s"} · <b>${money(spent)}</b> recorded</p><p>Balance: <b>${money(c.balance||c.totalDue||0)}</b></p></article>`;}).join("")+(archived.length?`<h3 class="customer-archive-heading">Deleted customers (${archived.length})</h3>`+archived.map(c=>`<article class="customer"><h3>${esc(c.name||"Unnamed customer")}</h3><p>${esc(c.email||c.phone||"No contact details")}</p><p>Added ${esc(date(c.deletedAt))}</p></article>`).join(""):""); $("customerEmpty").hidden=rows.length>0||archived.length>0;
   }
   function simpleRows(rows, target, emptyId, recycle) {
     $(target).innerHTML=rows.map(r=>`<tr><td><b>${esc(r.client||"Walk-in customer")}</b><br><span class="muted">${esc(r.store||"No store")}</span></td><td>${esc(date(r.deletedAt||r.timestamp||r.id))}</td><td>${items(r).length}</td><td class="money">${money(total(r))}</td>${recycle?"":"<td><span class='badge blue'>Saved draft</span></td>"}</tr>`).join(""); $(emptyId).hidden=rows.length>0;

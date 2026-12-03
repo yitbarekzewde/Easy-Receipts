@@ -58,7 +58,9 @@ for (const file of ['main.js', path.join('public', 'main.js')]) {
         assert.ok(source.indexOf('if (!response.ok || !result.success)', verifyStart) < saveStart);
         assert.match(source, /action: 'sendManualProfileOTP'/);
         assert.match(source, /action: 'verifyManualProfileOTP'/);
-        assert.match(source, /saved\.provider === 'manual'.*?showManualGoogleSignInNotice\(\)/s);
+        assert.match(source, /saved\.provider === 'manual' && saved\.emailVerified === false\).*?showManualGoogleSignInNotice\(\)/s);
+        assert.match(source, /this\.currentUser\.emailVerified !== false/);
+        assert.match(source, /if \(emailVerified \|\| this\.currentUser\.provider !== 'manual'\)[\s\S]*?manual-google-notice'\)\?\.remove/);
         assert.match(source, /this\.openAuthModal\('google'\)/);
     });
 }
@@ -69,6 +71,39 @@ test('Google sign-in preserves details from a matching manual profile', () => {
     assert.match(source, /savedProfile\.email.*?user\.email/s);
     assert.match(source, /\.\.\.\(keepManualProfile \? savedProfile : \{\}\)/);
 });
+
+test('verified saved email suppresses the cloud sign-in prompt', () => {
+    const root = path.join(__dirname, '..');
+    const cloudSync = fs.readFileSync(path.join(root, 'public', 'cloud-sync.js'), 'utf8');
+    const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+    const hostedMain = fs.readFileSync(path.join(root, 'public', 'main.js'), 'utf8');
+    assert.match(cloudSync, /function hasVerifiedSavedEmail\(\)[\s\S]*?profile\.emailVerified === true/);
+    assert.match(cloudSync, /getStorageMode\(\) === "local" \|\| hasVerifiedSavedEmail\(\)/);
+    assert.match(cloudSync, /function hideVerifiedSignInPrompt\(\)[\s\S]*?signInPromptVisible && hasVerifiedSavedEmail\(\)/);
+    assert.match(main, /window\.easyReceiptRefreshSignInPrompt\?\.\(\)/);
+    assert.match(hostedMain, /window\.easyReceiptRefreshSignInPrompt\?\.\(\)/);
+});
+
+for (const file of ['index.html', path.join('public', 'index.html')]) {
+    test(`phone verification controls are present in ${file}`, () => {
+        const source = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+        assert.match(source, /id="accountPhone"[^>]*oninput="authManager\.resetPhoneVerification\(\)"/);
+        assert.match(source, /id="phoneVerificationPanel" hidden/);
+        assert.match(source, /authManager\.sendPhoneVerification\(\)/);
+        assert.match(source, /authManager\.confirmPhoneVerification\(\)/);
+    });
+}
+
+for (const file of ['main.js', path.join('public', 'main.js')]) {
+    test(`unverified phone can be saved after confirmation in ${file}`, () => {
+        const source = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+        assert.match(source, /action: 'sendPhoneOTP'/);
+        assert.match(source, /action: 'verifyPhoneOTP'/);
+        assert.match(source, /phoneVerified: true/);
+        assert.match(source, /confirm\('This phone number has not been verified\. Save it now and verify it later\?'\)/);
+        assert.match(source, /Profile saved\. Your phone number is unverified; you can verify it later\./);
+    });
+}
 
 test('email verification clients use the deployed Apps Script with manual OTP support', () => {
     const endpoint = 'https://script.google.com/macros/s/AKfycby7yEM8uurq1uAogomMp_f6FYK4cYf5A2HV9YJSwiBvsbBrNNAVwbFbosbAis8SfuG4/exec';

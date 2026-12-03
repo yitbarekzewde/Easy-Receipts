@@ -47,6 +47,17 @@ Replace the example with the Firebase Authentication email of the administrator.
 Never add service-account keys or credentials to this repository. The account
 must sign in again after its claim is granted.
 
+## Dashboard email confirmation
+
+Before deploying the dashboard functions, update the existing Apps Script web
+app with the latest [`../google-apps-script/Code.gs`](../google-apps-script/Code.gs)
+and deploy a new version while keeping its `/exec` URL. Dashboard codes are sent only to
+`yitbarek.etc@gmail.com` via the Apps Script `CONTACT_EMAIL` setting. Codes
+expire after 10 minutes; successful confirmation is bound to the Firebase
+administrator's authentication session and expires after 15 minutes. Both
+business-data callables enforce this confirmation server-side as well as
+checking the `admin: true` claim.
+
 ## Deploy
 
 The app's `.firebaserc` default may point to a different project, so deploy
@@ -60,6 +71,7 @@ Cloud Functions deployment may require the project to use the Blaze billing plan
 The functions are deployed in `africa-south1`, matching the Firestore database.
 
 After deployment, sign in to the dashboard with the Firebase administrator
-account, then use **Sync & load accounts**. Account metadata is synchronized a
-page at a time; each selected account's customer and receipt data is refreshed
-when its details are opened. No Supabase public API key is needed in the browser.
+account, send the email code, and confirm it before using **Sync & load
+accounts**. Account metadata is synchronized a page at a time; each selected
+account's customer and receipt data is refreshed when its details are opened.
+No Supabase public API key is needed in the browser.

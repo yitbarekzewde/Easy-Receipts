@@ -2,6 +2,19 @@
     const script = document.currentScript;
     if (!script || document.querySelector('.sticky-home-button')) return;
 
+    const pageName = location.pathname.split('/').pop().toLowerCase();
+    const pagesWithExistingHomeNavigation = new Set([
+        '404.html',
+        'credit-customers.html',
+        'dashboard.html',
+        'dash-board-easy.html',
+        'developer-contact.html',
+        'sales.html',
+        'user-data.html',
+        'yitbarekzewde.html'
+    ]);
+    if (pagesWithExistingHomeNavigation.has(pageName)) return;
+
     const stylesheet = document.createElement('link');
     stylesheet.rel = 'stylesheet';
     stylesheet.href = new URL('home-button.css', script.src).href;

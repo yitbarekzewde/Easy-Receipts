@@ -50,6 +50,14 @@ function dispatch_(payload) {
       return sendOtp_(payload.email, 'manual-profile');
     case 'verifyManualProfileOTP':
       return verifyManualProfileOtp_(payload.email, payload.otp);
+    case 'sendDashboardOTP':
+      return sendOtp_(EASY_RECEIPT_BACKEND_CONFIG.CONTACT_EMAIL, 'dashboard');
+    case 'verifyDashboardOTP':
+      return verifyDashboardOtp_(payload.otp);
+    case 'sendPhoneOTP':
+      return sendPhoneOtp_(payload.phone);
+    case 'verifyPhoneOTP':
+      return verifyPhoneOtp_(payload.phone, payload.otp);
     case 'sendResetOTP':
       return sendResetOtp_(payload.email);
     case 'resetPassword':
@@ -84,24 +92,31 @@ function sendOtp_(emailValue, purpose) {
   const isReset = purpose === 'password-reset';
   const isCreditCustomer = purpose === 'credit-customer';
   const isManualProfile = purpose === 'manual-profile';
+  const isDashboard = purpose === 'dashboard';
   const subject = isReset
     ? 'Your Easy Receipt password reset code'
     : isCreditCustomer ? 'Verify your email for a credit account'
       : isManualProfile ? 'Verify your Easy Receipt profile email'
-        : 'Verify your Easy Receipt email';
+        : isDashboard ? 'Your Easy Receipt dashboard sign-in code'
+          : 'Verify your Easy Receipt email';
   const body = isReset
     ? 'Your Easy Receipt password reset code is ' + otp + '. It expires in 10 minutes. If you did not request this, you can ignore this email.'
     : isCreditCustomer
       ? 'Your email verification code for an Easy Receipt credit account is ' + otp + '. It expires in 10 minutes. If you did not request this, you can ignore this email.'
       : isManualProfile
         ? 'Your Easy Receipt profile is awaiting email verification. Your verification code is ' + otp + '. It expires in 10 minutes. If you did not request this, you can ignore this email.'
-        : 'Your Easy Receipt account has been created and is awaiting email verification. Your verification code is ' + otp + '. It expires in 10 minutes.';
+        : isDashboard
+          ? 'Your Easy Receipt dashboard confirmation code is ' + otp + '. It expires in 10 minutes. If you did not request this, you can ignore this email.'
+          : 'Your Easy Receipt account has been created and is awaiting email verification. Your verification code is ' + otp + '. It expires in 10 minutes.';
 
   ensureMailQuota_();
   MailApp.sendEmail({ to: email, subject: subject, body: body, name: 'Easy Receipt' });
   cache.put(key, JSON.stringify(record), EASY_RECEIPT_BACKEND_CONFIG.OTP_TTL_SECONDS);
   cache.put(cooldownKey, '1', EASY_RECEIPT_BACKEND_CONFIG.OTP_RESEND_SECONDS);
-  return { success: true, message: isReset ? 'Reset code sent.' : 'Verification code sent.' };
+  return {
+    success: true,
+    message: isDashboard ? 'Dashboard confirmation code sent.' : isReset ? 'Reset code sent.' : 'Verification code sent.'
+  };
 }
 
 function sendAuthNotification_(payload) {
@@ -227,6 +242,70 @@ function verifyManualProfileOtp_(emailValue, otpValue) {
   const email = normalizeEmail_(emailValue);
   withValidOtp_('manual-profile', email, otpValue, function () {});
   return { success: true, message: 'Profile email verified.' };
+}
+
+function verifyDashboardOtp_(otpValue) {
+  const email = normalizeEmail_(EASY_RECEIPT_BACKEND_CONFIG.CONTACT_EMAIL);
+  withValidOtp_('dashboard', email, otpValue, function () {});
+  return { success: true, message: 'Dashboard confirmation complete.' };
+}
+
+function normalizePhone_(value) {
+  const phone = String(value || '').trim().replace(/[\s()-]/g, '');
+  if (!/^\+[0-9]{8,15}$/.test(phone)) {
+    throw publicError_('Enter a valid phone number in international format.');
+  }
+  return phone;
+}
+
+function sendPhoneOtp_(phoneValue) {
+  const phone = normalizePhone_(phoneValue);
+  enforceRateLimit_('otp-phone', phone, 5, 21600);
+  const cache = CacheService.getScriptCache();
+  const key = otpCacheKey_('phone', phone);
+  const cooldownKey = key + ':cooldown';
+  if (cache.get(cooldownKey)) {
+    throw publicError_('Please wait one minute before requesting another SMS code.');
+  }
+
+  const properties = PropertiesService.getScriptProperties();
+  const accountSid = properties.getProperty('TWILIO_ACCOUNT_SID');
+  const authToken = properties.getProperty('TWILIO_AUTH_TOKEN');
+  const fromNumber = properties.getProperty('TWILIO_FROM_NUMBER');
+  if (!accountSid || !authToken || !fromNumber) {
+    throw publicError_('SMS verification is not configured. Contact the administrator.');
+  }
+
+  const otp = createOtp_();
+  const record = { digest: otpDigest_('phone', phone, otp, getOtpSecret_()), attempts: 0 };
+  const response = UrlFetchApp.fetch(
+    'https://api.twilio.com/2010-04-01/Accounts/' + encodeURIComponent(accountSid) + '/Messages.json',
+    {
+      method: 'post',
+      muteHttpExceptions: true,
+      headers: {
+        Authorization: 'Basic ' + Utilities.base64Encode(accountSid + ':' + authToken)
+      },
+      payload: {
+        To: phone,
+        From: fromNumber,
+        Body: 'Your Easy Receipt phone verification code is ' + otp + '. It expires in 10 minutes.'
+      }
+    }
+  );
+  if (response.getResponseCode() < 200 || response.getResponseCode() >= 300) {
+    console.error('Twilio SMS request failed:', response.getResponseCode(), response.getContentText());
+    throw publicError_('Could not send the SMS code. Please try again.');
+  }
+  cache.put(key, JSON.stringify(record), EASY_RECEIPT_BACKEND_CONFIG.OTP_TTL_SECONDS);
+  cache.put(cooldownKey, '1', EASY_RECEIPT_BACKEND_CONFIG.OTP_RESEND_SECONDS);
+  return { success: true, message: 'Verification code sent by SMS.' };
+}
+
+function verifyPhoneOtp_(phoneValue, otpValue) {
+  const phone = normalizePhone_(phoneValue);
+  withValidOtp_('phone', phone, otpValue, function () {});
+  return { success: true, message: 'Phone number verified.' };
 }
 
 function resetPassword_(emailValue, otpValue, newPasswordValue) {

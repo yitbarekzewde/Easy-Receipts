@@ -16,6 +16,9 @@ const CHUNK_MARKER = /^__EASY_RECEIPT_CHUNKS_V1__:(\d+)$/;
 const MAX_CHUNKS = 9;
 const PAGE_SIZE = 50;
 const MAX_PAGE_SIZE = 100;
+const DASHBOARD_OTP_EMAIL = "yitbarek.etc@gmail.com";
+const DASHBOARD_OTP_SCRIPT_URL = "https://script.google.com/macros/s/AKfycby7yEM8uurq1uAogomMp_f6FYK4cYf5A2HV9YJSwiBvsbBrNNAVwbFbosbAis8SfuG4/exec";
+const DASHBOARD_OTP_WINDOW_MS = 15 * 60 * 1000;
 const SUPABASE_URL = defineString("SUPABASE_URL", {
     default: "https://jxjttlprbbobqksxtcww.supabase.co"
 });
@@ -50,6 +53,61 @@ function requireAdmin(request) {
     if (request.auth.token.admin !== true) {
         throw new HttpsError("permission-denied", "This account is not authorized to view business account data.");
     }
+}
+
+function dashboardOtpRef(request) {
+    return db.doc(`dashboardOtpAuthorizations/${request.auth.uid}`);
+}
+
+async function requireDashboardOtp(request) {
+    const snapshot = await dashboardOtpRef(request).get();
+    const authorization = snapshot.data();
+    if (!authorization
+        || !Number.isFinite(authorization.expiresAt)
+        || authorization.expiresAt <= Date.now()
+        || authorization.authTime !== request.auth.token.auth_time) {
+        throw new HttpsError(
+            "failed-precondition",
+            "Confirm the dashboard email code before accessing account data.",
+            { reason: "dashboard-otp-required" }
+        );
+    }
+}
+
+async function requestDashboardOtp(action, otp) {
+    let response;
+    try {
+        response = await fetch(DASHBOARD_OTP_SCRIPT_URL, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ action, otp }),
+            signal: AbortSignal.timeout(15000)
+        });
+    } catch (error) {
+        logger.error("Could not reach the dashboard email verification service.", error);
+        throw new HttpsError("unavailable", "The dashboard email verification service is unavailable.");
+    }
+
+    if (!response.ok) {
+        logger.error("Dashboard email verification service returned an HTTP error.", {
+            status: response.status
+        });
+        throw new HttpsError("unavailable", "The dashboard email verification service is unavailable.");
+    }
+
+    let result;
+    try {
+        result = await response.json();
+    } catch (error) {
+        logger.error("Dashboard email verification service returned invalid JSON.", error);
+        throw new HttpsError("internal", "The dashboard email verification service returned an invalid response.");
+    }
+    if (!result || result.success !== true) {
+        throw new HttpsError("failed-precondition", result && result.message
+            ? result.message
+            : "Dashboard email verification failed.");
+    }
+    return result;
 }
 
 function pageSizeFrom(data) {
@@ -118,12 +176,41 @@ async function readBusinessArray(uid, key) {
     }
 }
 
+exports.sendDashboardOtp = onCall({
+    region: REGION,
+    maxInstances: 5
+}, async request => {
+    requireAdmin(request);
+    await requestDashboardOtp("sendDashboardOTP");
+    await dashboardOtpRef(request).delete();
+    return { success: true, email: DASHBOARD_OTP_EMAIL };
+});
+
+exports.verifyDashboardOtp = onCall({
+    region: REGION,
+    maxInstances: 5
+}, async request => {
+    requireAdmin(request);
+    const otp = request.data && request.data.otp;
+    if (typeof otp !== "string" || !/^\d{6}$/.test(otp)) {
+        throw new HttpsError("invalid-argument", "Enter the six-digit code from your email.");
+    }
+    await requestDashboardOtp("verifyDashboardOTP", otp);
+    const expiresAt = Date.now() + DASHBOARD_OTP_WINDOW_MS;
+    await dashboardOtpRef(request).set({
+        authTime: request.auth.token.auth_time,
+        expiresAt
+    });
+    return { success: true, expiresAt };
+});
+
 exports.listBusinessAccounts = onCall({
     region: REGION,
     maxInstances: 10,
     secrets: [SUPABASE_SERVICE_ROLE_KEY]
 }, async request => {
     requireAdmin(request);
+    await requireDashboardOtp(request);
     const data = request.data || {};
     const pageToken = data.pageToken == null ? undefined : data.pageToken;
     if (pageToken !== undefined && (typeof pageToken !== "string" || pageToken.length > 2048)) {
@@ -168,6 +255,7 @@ exports.getAccountBusinessData = onCall({
     secrets: [SUPABASE_SERVICE_ROLE_KEY]
 }, async request => {
     requireAdmin(request);
+    await requireDashboardOtp(request);
     const uid = request.data && request.data.uid;
     if (typeof uid !== "string" || !uid || uid.length > 128) {
         throw new HttpsError("invalid-argument", "A valid account ID is required.");

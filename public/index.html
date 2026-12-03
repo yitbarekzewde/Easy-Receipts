@@ -319,7 +319,14 @@
                             </div>
                             <div>
                                 <label class="small-label" for="accountPhone">Contact phone</label>
-                                <input type="tel" id="accountPhone" maxlength="32" autocomplete="tel" placeholder="+27 ...">
+                                <input type="tel" id="accountPhone" maxlength="32" autocomplete="tel" placeholder="+27 ..." oninput="authManager.resetPhoneVerification()">
+                                <button type="button" id="sendPhoneVerification" class="btn-secondary" onclick="authManager.sendPhoneVerification()">Verify phone</button>
+                                <div id="phoneVerificationPanel" hidden>
+                                    <label class="small-label" for="accountPhoneCode">SMS verification code</label>
+                                    <input type="text" id="accountPhoneCode" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="Enter the 6-digit code">
+                                    <button type="button" id="confirmPhoneVerification" class="btn-secondary" onclick="authManager.confirmPhoneVerification()">Confirm code</button>
+                                </div>
+                                <p id="phoneVerificationStatus" class="account-status" role="status" aria-live="polite"></p>
                             </div>
                             <div>
                                 <label class="small-label" for="accountRole">Role</label>
@@ -342,7 +349,7 @@
                     <section id="profileCustomerHistoryScreen" class="profile-customer-screen" aria-label="Customer accounts and transaction history" hidden>
                         <div class="profile-customer-screen-header">
                             <h3 class="modal-heading">Customer accounts &amp; transaction history</h3>
-                            <button type="button" class="btn-secondary" onclick="customerManager.toggleProfileCustomerHistory(document.querySelector('.account-customer-toggle'))">Back to profile</button>
+                            <button type="button" class="profile-customer-screen-close" onclick="customerManager.toggleProfileCustomerHistory(document.querySelector('.account-customer-toggle'))" aria-label="Close customer accounts and transaction history"><i class="fas fa-times" aria-hidden="true"></i><span>Back to profile</span></button>
                         </div>
                         <div id="profileCustomerHistory"></div>
                     </section>
@@ -417,24 +424,24 @@
                                 <option value="compact">Compact</option>
                             </select>
                         </div>
-                        <div>
+                        <div id="defaultTaxSetting">
                             <label class="small-label" for="settingDefaultTax">Default tax (%)</label>
                             <input type="number" id="settingDefaultTax" min="0" max="100" step="0.01" inputmode="decimal">
                             <span class="account-field-hint">Used for new receipts; it won't change a receipt already being edited.</span>
                         </div>
-                        <div>
+                        <div id="defaultDiscountSetting">
                             <label class="small-label" for="settingDefaultDiscount">Default discount (%)</label>
                             <input type="number" id="settingDefaultDiscount" min="0" max="100" step="0.01" inputmode="decimal">
                             <span class="account-field-hint">Used for new receipts; it won't change a receipt already being edited.</span>
                         </div>
                         <div class="account-setting-toggle">
                             <label class="small-label" for="settingEnableTax">Tax button</label>
-                            <label class="account-toggle-control"><input type="checkbox" id="settingEnableTax"><span>Enable tax</span></label>
+                            <label class="account-toggle-control"><input type="checkbox" id="settingEnableTax" onchange="authManager.updateDefaultAdjustmentSettingVisibility()"><span>Enable tax</span></label>
                             <span class="account-field-hint">Turn tax on or off on the receipt page.</span>
                         </div>
                         <div class="account-setting-toggle">
                             <label class="small-label" for="settingEnableDiscount">Discount button</label>
-                            <label class="account-toggle-control"><input type="checkbox" id="settingEnableDiscount"><span>Enable discount</span></label>
+                            <label class="account-toggle-control"><input type="checkbox" id="settingEnableDiscount" onchange="authManager.updateDefaultAdjustmentSettingVisibility()"><span>Enable discount</span></label>
                             <span class="account-field-hint">Turn discount on or off on the receipt page.</span>
                         </div>
                         <div>
@@ -702,11 +709,31 @@
             <div id="view-customers" class="view-panel">
                 <h3 class="modal-heading">Manage Customers</h3>
                 <div id="customerBalanceSummary" class="customer-balance-summary"></div>
-                <div class="flex-gap-10 mb-15">
-                    <input type="text" id="newCustomerName" placeholder="Enter customer name" class="flex-grow">
-                            <input type="tel" id="newCustomerPhone" placeholder="Phone number" class="flex-grow">
-                    <button onclick="customerManager.addCustomerManual()" class="customer-add-btn"><i
-                            class="fas fa-plus"></i> Add Customer</button>
+                <button type="button" id="showCustomerFormButton" class="customer-add-btn customer-create-toggle" aria-expanded="false" aria-controls="customerCreateForm" onclick="customerManager.toggleCustomerEntryForm(true)"><i class="fas fa-plus" aria-hidden="true"></i> Add Customers</button>
+                <div id="customerCreateForm" class="customer-create-form" hidden>
+                    <label class="customer-create-field">Customer name
+                        <input type="text" id="newCustomerName" placeholder="Enter customer name" autocomplete="name">
+                    </label>
+                    <label class="customer-create-field">Email (optional)
+                        <input type="email" id="newCustomerEmail" placeholder="Email address" autocomplete="email">
+                    </label>
+                    <div class="customer-create-field">
+                        <label for="newCustomerPhone">Phone (optional)</label>
+                        <div class="customer-phone-entry">
+                            <input type="tel" id="newCustomerPhone" placeholder="Phone number" autocomplete="tel">
+                            <button type="button" class="customer-add-btn" onclick="customerManager.chooseCustomerContact()" title="Choose a customer, email, and phone number from your contacts"><i class="fas fa-address-book" aria-hidden="true"></i> Choose contact</button>
+                        </div>
+                    </div>
+                    <div class="customer-picture-upload">
+                        <label class="customer-create-field" for="newCustomerPicture">Picture (optional)
+                            <input type="file" id="newCustomerPicture" accept="image/jpeg,image/png,image/webp" onchange="customerManager.handleCustomerPictureUpload(event)">
+                        </label>
+                        <img id="newCustomerPicturePreview" class="customer-picture-preview" alt="Customer picture preview" hidden>
+                    </div>
+                    <div class="customer-create-actions">
+                        <button type="button" id="addCustomerButton" onclick="customerManager.addCustomerManual()" class="customer-add-btn"><i class="fas fa-save"></i> Save Customer</button>
+                        <button type="button" class="customer-add-btn customer-create-close" onclick="customerManager.toggleCustomerEntryForm(false)">Close</button>
+                    </div>
                 </div>
                 <div id="customersListView">
                     <div id="view-client-directory" class="view-panel">
@@ -858,9 +885,9 @@
         <span>Scan</span>
     </button>
 
-    <button class="bottom-nav-item" onclick="handleMenuClick('stock'); stockManager.openStockItemForm()" aria-label="Add a product to store stock">
-        <i class="fas fa-box-open" aria-hidden="true"></i>
-        <span>Add to Store</span>
+    <button class="bottom-nav-item" onclick="handleMenuClick('customers')" aria-label="Manage customers">
+        <i class="fas fa-users" aria-hidden="true"></i>
+        <span>Customers</span>
     </button>
 </div>
 
@@ -874,6 +901,8 @@
             <button class="btn-primary" onclick="openReceiptEmail(); closeShareOptions()"><i class="fas fa-envelope"></i> Send via Email</button>
             <button class="btn-primary" onclick="shareReceiptPng(); closeShareOptions()"><i class="fas fa-image"></i> Share Original PNG</button>
             <button class="btn-primary" onclick="shareReceiptPdf(); closeShareOptions()"><i class="fas fa-file-pdf"></i> Share as PDF</button>
+            <button class="btn-primary" onclick="shareReceiptHtml(); closeShareOptions()"><i class="fas fa-code"></i> Share as HTML</button>
+            <button class="btn-secondary" onclick="downloadReceiptHtml(); closeShareOptions()"><i class="fas fa-download"></i> Download HTML</button>
             <button class="btn-secondary" onclick="downloadReceiptText(); closeShareOptions()"><i class="fas fa-file-lines"></i> Download TXT</button>
             <button class="btn-primary" onclick="window.downloadReceipt(); closeShareOptions()"><i class="fas fa-download"></i> Download</button>
             <button class="btn-danger" onclick="closeShareOptions()">Cancel</button>
